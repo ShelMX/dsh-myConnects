@@ -1139,6 +1139,8 @@ def _max_upload(secrets, kind, paths):
     attachments = []
     for path in paths:
         real_kind = media_kind(path, kind)
+        if real_kind in ("audio", "video"):
+            real_kind = "file"  # эти загрузки MAX принимает только как файл с адреса станции
         code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": real_kind})
         upload = data.get("url") if isinstance(data, dict) else None
         if not (200 <= code < 300 and upload):
@@ -1173,7 +1175,15 @@ def run_max_send_media(secrets, params):
         raise SystemExit(f"файл не найден: {missing[0]}")
     attachments = _max_upload(secrets, kind, paths)
     msg = {"text": params.get("caption") or "", "attachments": attachments}
-    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, msg)
+    # MAX обрабатывает файл асинхронно: сразу после загрузки отвечает attachment.not.ready.
+    for attempt in range(4):
+        code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, msg)
+        if code == 200 or attempt == 3:
+            break
+        if "not.ready" in json.dumps(data, ensure_ascii=False) or "not.processed" in json.dumps(data, ensure_ascii=False):
+            time.sleep(1.5 * (2 ** attempt))
+            continue
+        break
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
