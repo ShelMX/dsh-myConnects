@@ -28,7 +28,7 @@ on the owner's server; the agent asks for a capability, never for a key.
 
 ## Requirements
 
-- Linux server with Docker (the database lives in `ShelMX/dsh-mySupabase`).
+- Linux server with Docker (the database lives in [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase)).
 - Python 3.12 with `cryptography` and `psycopg[binary]`.
 - DSH 0.2.2-rc.5 or newer for the panel.
 - One free localhost port: `8010` (API), `8011` (MCP).
@@ -96,3 +96,11 @@ AGENTS.md   five-step install and upgrade protocol
 
 See [CHANGELOG.md](CHANGELOG.md). Tags `vMAJOR.MINOR.PATCH`; release notes name
 the manifests and migrations they depend on.
+
+## Related repositories
+
+- [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase) — the
+  self-hosted Postgres stack, migrations `conn.*`/`ui.*` and the install scripts
+  this service needs. Install it first.
+- [ShelMX/dsh-myTimes](https://github.com/ShelMX/dsh-myTimes) — the daily digest
+  plugin that consumes the Brevo and Gmail connections from this registry.
