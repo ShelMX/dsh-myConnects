@@ -8,7 +8,7 @@
 Шифрование и доступ к базе — из `connctl.py`, чтобы CLI и панель не разъезжались.
 
 Методы панели (все под /api от плагина, который проксирует сюда):
-  GET  /health, /providers, /connections
+  GET  /health, /providers, /connections, /operations
   POST /connections                      создать подключение
   POST /connections/<id>/secrets         сохранить набор секретов ОДНИМ запросом
   POST /connections/<id>/check           проверить одно
@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+from urllib.parse import parse_qs, urlsplit
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -63,6 +64,23 @@ def providers(cur) -> list[dict]:
          "custom": custom, "checkUrl": check_url, "checkHeader": check_header}
         for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header
         in cur.fetchall()
+    ]
+
+
+def operations(cur, provider: str = "") -> list[dict]:
+    """Объявленные операции: сторона, параметры и лимит сервиса из документации."""
+    sql = ("select provider_code, op_id, title, side, params, service_limit, "
+           "coalesce(docs_anchor,''), coalesce(to_char(checked_on,'YYYY-MM-DD'),'') from conn.operations")
+    args = ()
+    if provider:
+        sql += " where provider_code = %s"
+        args = (provider,)
+    sql += " order by provider_code, case side when 'irreversible' then 0 when 'write' then 1 else 2 end, op_id"
+    cur.execute(sql, args)
+    return [
+        {"provider": p, "id": op, "title": title, "side": side, "params": params or {},
+         "limit": limit or {}, "docs": docs, "checked": checked}
+        for p, op, title, side, params, limit, docs, checked in cur.fetchall()
     ]
 
 
@@ -133,11 +151,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.send(403, {"error": "нет токена"})
         parts = self.route()
+        qs = parse_qs(urlsplit(self.path).query)
         conn = connctl.db()
         try:
             with conn.cursor() as cur:
                 if parts[:2] == ["", "health"]:
                     return self.send(200, {"ok": True})
+                if parts[:2] == ["", "operations"]:
+                    return self.send(200, {"operations": operations(cur, qs.get("provider", [""])[0])})
                 if parts[:2] == ["", "providers"]:
                     return self.send(200, {"providers": providers(cur)})
                 if parts[:2] == ["", "connections"]:

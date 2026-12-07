@@ -70,7 +70,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------ shared store
 
     const store = {
-      providers: [], connections: [], loading: false, error: '', notice: '', loaded: false,
+      providers: [], connections: [], operations: [], loading: false, error: '', notice: '', loaded: false,
       listeners: new Set(),
     }
     const emit = () => { for (const fn of store.listeners) fn() }
@@ -80,9 +80,10 @@ window.__ModuleLoader__.load({
       store.error = ''
       emit()
       try {
-        const [p, c] = await Promise.all([api('/providers'), api('/connections')])
+        const [p, c, o] = await Promise.all([api('/providers'), api('/connections'), api('/operations')])
         store.providers = p.providers || []
         store.connections = c.connections || []
+        store.operations = o.operations || []
         store.loaded = true
       } catch (err) {
         store.error = err.message
@@ -190,6 +191,23 @@ window.__ModuleLoader__.load({
           h('div', { style: { fontSize: 15, fontWeight: 650 } }, item.label),
           h(StatusBadge, { status: item.status }),
           h('span', { style: { fontSize: 11.5, color: C.dim } }, (provider && provider.title) || item.provider),
+          (provider && (provider.docsUrl || provider.supportUrl)) ? h('div', { style: { fontSize: 11, display: 'flex', gap: 10, flexWrap: 'wrap', width: '100%' } },
+            provider.docsUrl ? h('a', { href: provider.docsUrl, target: '_blank', rel: 'noreferrer', style: { color: C.accent } }, 'документация API') : null,
+            provider.supportUrl ? h('a', { href: provider.supportUrl, target: '_blank', rel: 'noreferrer', style: { color: C.accent } }, 'техподдержка') : null,
+            provider.supportNote ? h('span', { style: { color: C.dim } }, provider.supportNote) : null) : null,
+          (() => {
+            const ops = store.operations.filter((o) => o.provider === item.provider)
+            if (!ops.length) return null
+            const tone = { read: C.dim, write: C.accent, irreversible: C.bad }
+            return h('div', { style: { width: '100%', marginTop: 6, fontSize: 11 } },
+              h('div', { style: { color: C.dim, marginBottom: 4 } }, `Операции (${ops.length}) — что агенту разрешено делать через этот доступ`),
+              h('div', { style: { display: 'grid', gap: 3 } },
+                ops.map((o) => h('div', { key: o.id, style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+                  h('span', { style: { fontSize: 9.5, padding: '1px 6px', borderRadius: 999, border: `1px solid ${tone[o.side] || C.dim}`, color: tone[o.side] || C.dim } }, o.side),
+                  h('span', { style: { color: C.text } }, o.id),
+                  h('span', { style: { color: C.dim } }, o.title),
+                  o.limit && o.limit.requests ? h('span', { style: { color: C.dim } }, `${o.limit.requests}/${o.limit.per || ''}`) : null))))
+          })(),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
             h('button', {
               style: btn(), disabled: busy === 'check',
@@ -411,7 +429,11 @@ window.__ModuleLoader__.load({
                   h('span', { style: { color: C.text } }, p.title),
                   p.custom ? h('span', { style: { color: C.accent, marginLeft: 6 } }, 'своя') : null,
                   h('span', { style: { marginLeft: 6 } }, `· ${(p.fields || []).length} полей · ${TRANSPORT[p.transport] || p.transport}`),
-                  p.notes ? h('div', { style: { fontSize: 10.5 } }, p.notes) : null)),
+                  p.notes ? h('div', { style: { fontSize: 10.5 } }, p.notes) : null,
+                  (p.docsUrl || p.supportUrl) ? h('div', { style: { fontSize: 10.5, marginTop: 2, display: 'flex', gap: 10, flexWrap: 'wrap' } },
+                    p.docsUrl ? h('a', { href: p.docsUrl, target: '_blank', rel: 'noreferrer', style: { color: C.accent } }, 'документация API') : null,
+                    p.supportUrl ? h('a', { href: p.supportUrl, target: '_blank', rel: 'noreferrer', style: { color: C.accent } }, 'поддержка') : null,
+                    p.supportNote ? h('span', null, `· ${p.supportNote}`) : null) : null)),
                 h(NewProvider, null)) : null)),
 
           h('div', { style: { border: `1px solid ${C.line}`, borderRadius: 10, padding: '14px 16px', minHeight: 240, background: C.card } },

@@ -10,6 +10,10 @@ on the owner's server; the agent asks for a capability, never for a key.
 
 - **Registry** — a catalogue of providers (Telegram, MAX, Gmail, Yandex, Brevo,
   Cloudflare, Google Workspace, GitHub) with their fields, access mode and health.
+- **Operations, not free-form calls** — every provider declares what an agent may
+  do: `read`, `write` or `irreversible`, the parameters, and the service limit with
+  the date it was checked. 26 operations across 10 providers today; the card in the
+  panel lists them with their side and limit.
 - **Single invoke path** — `invoke(conn_ref, op_id, args)` resolves the
   connection, checks ownership, validates the operation against the provider
   manifest, applies both limits (service quota and connector quota), asks for

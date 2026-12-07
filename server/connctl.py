@@ -550,6 +550,23 @@ def cmd_providers(cur, args) -> int:
     return 0
 
 
+def cmd_ops(cur, args) -> int:
+    """Операции провайдера: чем разрешено пользоваться, какой стороной и с каким лимитом."""
+    where, params = "", []
+    if getattr(args, "provider", None):
+        where, params = "where provider_code = %s", [args.provider]
+    cur.execute(
+        "select provider_code, op_id, title, side, service_limit from conn.operations "
+        f"{where} order by provider_code, side desc, op_id", params)
+    rows = []
+    for provider, op, title, side, limit in cur.fetchall():
+        lim = limit or {}
+        text = ", ".join(f"{k}={v}" for k, v in lim.items() if k != "checked") or "—"
+        rows.append((provider, op, title, side, text))
+    print_table(rows, ["провайдер", "операция", "название", "сторона", "лимит сервиса"])
+    return 0
+
+
 def cmd_list(cur, args) -> int:
     cur.execute(
         "select c.id::text, c.provider, c.label, c.scope_kind, c.transport, c.status, count(s.name) "
@@ -680,6 +697,9 @@ def main() -> int:
     p.add_argument("--long", action="store_true", help="печатать ссылки поддержки целиком")
     p.set_defaults(fn=cmd_providers)
     p = sub.add_parser("list"); p.set_defaults(fn=cmd_list)
+    p = sub.add_parser("ops")
+    p.add_argument("provider", nargs="?", help="код провайдера; без него — все")
+    p.set_defaults(fn=cmd_ops)
 
     p = sub.add_parser("add")
     p.add_argument("provider")
