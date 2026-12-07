@@ -10,6 +10,10 @@ on the owner's server; the agent asks for a capability, never for a key.
 
 - **Registry** — a catalogue of providers (Telegram, MAX, Gmail, Yandex, Brevo,
   Cloudflare, Google Workspace, GitHub) with their fields, access mode and health.
+- **Capability instead of a secret** — `connctl.py push --dir <repo>` performs a
+  `git push` for an agent: the token is injected into the remote URL for the
+  duration of one call and the remote is restored afterwards, so the agent never
+  sees it. The call is journaled in `conn.calls` (`op_id=push`, `side=write`).
 - **Operations, not free-form calls** — every provider declares what an agent may
   do: `read`, `write` or `irreversible`, the parameters, and the service limit with
   the date it was checked. 26 operations across 10 providers today; the card in the

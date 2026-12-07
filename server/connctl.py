@@ -701,6 +701,272 @@ def cmd_rm(cur, args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ вызовы
+
+def http_json(method: str, url: str, headers: dict, body: dict | None = None, timeout: int = 30):
+    """Один HTTP-вызов с JSON. Возвращает (код, разобранный ответ, секунды)."""
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method=method)
+    for k, v in headers.items():
+        req.add_header(k, v)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+            code = r.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        code = exc.code
+    ms = int((time.monotonic() - started) * 1000)
+    try:
+        parsed = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        parsed = {"raw": raw[:2000]}
+    return code, parsed, ms
+
+
+def git_push_for_token(token: str, work: Path, branch: str | None, repo: str | None) -> tuple[bool, str]:
+    """git push с токеном внутри одного вызова; origin возвращается на чистый адрес."""
+    def git(*argv):
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return subprocess.run(["git", "-C", str(work), *argv], capture_output=True, text=True, env=env, timeout=300)
+
+    branch = branch or git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    if branch == "HEAD":
+        raise SystemExit("не удалось определить ветку — задайте branch")
+    clean_remote = git("remote", "get-url", "origin").stdout.strip()
+    m = re.search(r"github\.com[:/]+([^/]+)/([^/\s]+?)(?:\.git)?$", clean_remote or "")
+    if not (repo or m):
+        raise SystemExit(f"origin не похож на GitHub: {clean_remote or '—'}")
+    target = repo or f"{m.group(1)}/{m.group(2)}"
+    try:
+        git("remote", "set-url", "origin", f"https://x-access-token:{token}@github.com/{target}.git")
+        res = git("push", "origin", f"HEAD:refs/heads/{branch}")
+    finally:
+        git("remote", "set-url", "origin", clean_remote or f"https://github.com/{target}.git")
+    out = (res.stdout + res.stderr).replace(token, "***").strip()
+    return res.returncode == 0, f"{target} {branch}: {out.splitlines()[-1] if out else ''}"
+
+
+# Исполнители: ключ (провайдер, операция). Возвращают (ok, текст ответа).
+def run_github_push(secrets, params):
+    work = Path(str(params.get("dir", ""))).expanduser()
+    if not (work / ".git").is_dir():
+        raise SystemExit(f"{work} — не git-репозиторий (параметр dir)")
+    return git_push_for_token(secrets["TOKEN"], work, params.get("branch"), params.get("repo"))
+
+
+def run_telegram_send(secrets, params):
+    chat = params.get("chat_id")
+    text = params.get("text")
+    if not chat or not text:
+        raise SystemExit("нужны параметры chat_id и text")
+    body = {"chat_id": chat, "text": text}
+    if params.get("parse_mode"):
+        body["parse_mode"] = params["parse_mode"]
+    code, data, _ = http_json("POST", f"https://api.telegram.org/bot{secrets['TOKEN']}/sendMessage", {}, body)
+    ok = code == 200 and data.get("ok") is True
+    return ok, f"telegram {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_send(secrets, params):
+    chat = params.get("chat_id")
+    text = params.get("text")
+    if not chat or not text:
+        raise SystemExit("нужны параметры chat_id и text")
+    code, data, _ = http_json(
+        "POST", "https://platform-api2.max.ru/messages",
+        {"Authorization": secrets["BOT_TOKEN"]}, {"chat_id": chat, "text": text})
+    ok = 200 <= code < 300
+    return ok, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_brevo_send(secrets, params):
+    sender = params.get("sender") or secrets.get("BREVO_SENDER_EMAIL")
+    to = params.get("to")
+    subject = params.get("subject")
+    html = params.get("html") or params.get("text")
+    if not (sender and to and subject and html):
+        raise SystemExit("нужны параметры: to, subject и html или text (sender — из коннекта)")
+    body = {"sender": {"email": sender}, "to": [{"email": to}], "subject": subject}
+    body["htmlContent" if params.get("html") else "textContent"] = html
+    code, data, _ = http_json("POST", "https://api.brevo.com/v3/smtp/email",
+                              {"api-key": secrets["BREVO_API_KEY"]}, body)
+    ok = 200 <= code < 300
+    return ok, f"brevo {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def gh_headers(secrets):
+    return {"Authorization": f"Bearer {secrets['TOKEN']}", "Accept": "application/vnd.github+json",
+            "User-Agent": "dsh-myConnects"}
+
+
+def run_github_list_repos(secrets, params):
+    q = urllib.parse.urlencode({"per_page": params.get("per_page", 30), "sort": "updated"})
+    code, data, _ = http_json("GET", f"https://api.github.com/user/repos?{q}", gh_headers(secrets))
+    names = [r.get("full_name") for r in data] if isinstance(data, list) else []
+    return 200 <= code < 300, f"github {code}: {', '.join(names[:10]) or json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_github_create_repo(secrets, params):
+    name = params.get("name")
+    if not name:
+        raise SystemExit("нужен параметр name")
+    body = {"name": name, "private": bool(params.get("private", False))}
+    if params.get("description"):
+        body["description"] = params["description"]
+    code, data, _ = http_json("POST", "https://api.github.com/user/repos", gh_headers(secrets), body)
+    return 200 <= code < 300, f"github {code}: {data.get('full_name') or json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_github_create_release(secrets, params):
+    repo, tag = params.get("repo"), params.get("tag")
+    if not (repo and tag):
+        raise SystemExit("нужны параметры repo и tag")
+    body = {"tag_name": tag, "name": params.get("name") or tag, "body": params.get("body") or ""}
+    code, data, _ = http_json("POST", f"https://api.github.com/repos/{repo}/releases", gh_headers(secrets), body)
+    return 200 <= code < 300, f"github {code}: {data.get('html_url') or json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+EXECUTORS = {
+    ("github", "push"): run_github_push,
+    ("github", "list_repos"): run_github_list_repos,
+    ("github", "create_repo"): run_github_create_repo,
+    ("github", "create_release"): run_github_create_release,
+    ("telegram-bots", "send_message"): run_telegram_send,
+    ("max-bots", "send_message"): run_max_send,
+    ("brevo", "send_email"): run_brevo_send,
+}
+
+
+def limit_of(cur, op: dict) -> tuple[bool, str]:
+    """Не исчерпан ли опубликованный лимит сервиса за текущее окно."""
+    lim = (op.get("service_limit") or {})
+    requests = lim.get("requests")
+    per = lim.get("per")
+    if not requests or per not in ("second", "minute", "hour", "day"):
+        return True, ""
+    window = {"second": "1 second", "minute": "1 minute", "hour": "1 hour", "day": "1 day"}[per]
+    cur.execute(
+        f"select count(*) from conn.calls where connection_id = %s and op_id = %s "
+        f"and created_at > now() - interval '{window}' and status = 'ok'",
+        (op["connection_id"], op["op_id"]),
+    )
+    used = cur.fetchone()[0]
+    if used >= requests:
+        return False, f"лимит {requests}/{per} исчерпан ({used})"
+    return True, f"{used + 1}/{requests} за {per}"
+
+
+def cmd_invoke(cur, args) -> int:
+    """Выполнить объявленную операцию. Необратимые — только после согласования."""
+    conn = resolve(cur, args.connection)
+    cur.execute(
+        "select provider_code, op_id, title, side, params, service_limit from conn.operations "
+        "where provider_code = %s and op_id = %s", (conn["provider"], args.op))
+    row = cur.fetchone()
+    if not row:
+        raise SystemExit(f"у {conn['provider']} нет операции {args.op} — см. connctl.py ops {conn['provider']}")
+    op = dict(zip(("provider_code", "op_id", "title", "side", "params", "service_limit"), row))
+    op["connection_id"] = conn["id"]
+    params = dict(op.get("params") or {})
+    for item in args.param or []:
+        if "=" not in item:
+            raise SystemExit(f"параметр без '=': {item}")
+        k, v = item.split("=", 1)
+        params[k] = v
+    # числа, которые пришли строками, приводим к int там, где схема этого ждёт
+    for key, spec in ((op.get("params") or {}).get("properties") or {}).items():
+        if isinstance(spec, dict) and spec.get("type") == "integer" and key in params and isinstance(params[key], str):
+            try:
+                params[key] = int(params[key])
+            except ValueError:
+                pass
+
+    origin = args.origin or "cli"
+    if op["side"] == "irreversible" and not args.approval:
+        cur.execute(
+            "insert into conn.approvals (connection_id, provider_code, op_id, side, params, origin) "
+            "values (%s,%s,%s,%s,%s,%s) returning id::text, expires_at",
+            (conn["id"], conn["provider"], op["op_id"], op["side"], json.dumps(params, ensure_ascii=False), origin))
+        approval_id, expires = cur.fetchone()
+        cur.execute(
+            "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, approval_id) "
+            "values (%s,%s,%s,%s,'approval_required','pending',%s,%s,%s)",
+            (conn["id"], conn["provider"], op["op_id"], op["side"], origin, os.environ.get("USER", "?"), approval_id))
+        cur.connection.commit()
+        print(json.dumps({"status": "approval_required", "approval": approval_id, "origin": origin,
+                          "expires": str(expires), "op": op["op_id"], "side": op["side"],
+                          "confirm": f"connctl.py approve {approval_id}"}, ensure_ascii=False))
+        return 2
+
+    if op["side"] == "irreversible":
+        cur.execute("select status, params from conn.approvals where id = %s", (args.approval,))
+        got = cur.fetchone()
+        if not got or got[0] != "approved":
+            raise SystemExit(f"согласование {args.approval} не подтверждено")
+
+    fits, note = limit_of(cur, op)
+    started = time.monotonic()
+    if not fits:
+        cur.execute(
+            "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor) "
+            "values (%s,%s,%s,%s,'denied','limit',%s,%s)",
+            (conn["id"], conn["provider"], op["op_id"], op["side"], origin, os.environ.get("USER", "?")))
+        cur.connection.commit()
+        print(f"DENIED {op['op_id']}: {note}")
+        return 1
+
+    executor = EXECUTORS.get((conn["provider"], op["op_id"]))
+    if executor is None:
+        raise SystemExit(f"исполнитель для {conn['provider']}.{op['op_id']} ещё не реализован")
+    secrets = secrets_of(cur, conn["id"])
+    try:
+        ok, text = executor(secrets, params)
+        status, code = ("ok", None) if ok else ("error", "service")
+    except SystemExit:
+        raise
+    except Exception as exc:  # сеть, DNS, таймаут — это ошибка вызова, а не программы
+        ok, text, status, code = False, f"{type(exc).__name__}: {exc}", "error", "exception"
+    ms = int((time.monotonic() - started) * 1000)
+    cur.execute(
+        "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms, approval_id) "
+        "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (conn["id"], conn["provider"], op["op_id"], op["side"], status, code, origin,
+         os.environ.get("USER", "?"), ms, args.approval))
+    if args.approval:
+        cur.execute("update conn.approvals set status='approved', decided_at=now(), decided_via=%s, result=%s where id=%s",
+                    (origin, json.dumps({"ok": ok, "text": text[:400]}, ensure_ascii=False), args.approval))
+        cur.execute("update conn.calls set status=%s where approval_id=%s and status='approval_required'",
+                    (status, args.approval))
+    audit(cur, "invoke", conn["id"], {"op": op["op_id"], "side": op["side"], "ok": ok, "origin": origin, "ms": ms})
+    cur.connection.commit()
+    print(f"{'OK  ' if ok else 'FAIL'} {conn['provider']}.{op['op_id']}  {note}  {ms} ms")
+    print(text)
+    return 0 if ok else 1
+
+
+def cmd_approve(cur, args) -> int:
+    """Подтвердить или отклонить согласование — из того канала, где ждёт человек."""
+    cur.execute("select status, op_id, provider_code, origin from conn.approvals where id = %s", (args.id,))
+    row = cur.fetchone()
+    if not row:
+        raise SystemExit(f"согласование не найдено: {args.id}")
+    status, op_id, provider, origin = row
+    if status != "pending":
+        raise SystemExit(f"согласование уже {status}")
+    new = "denied" if args.deny else "approved"
+    cur.execute("update conn.approvals set status=%s, decided_at=now(), decided_via=%s where id=%s", (new, origin, args.id))
+    cur.connection.commit()
+    print(f"{new.upper()} {provider}.{op_id}  {args.id}")
+    if new == "approved":
+        print(f"выполнить: connctl.py invoke {provider}:... {op_id} --approval {args.id}")
+    return 0
+
+
 def cmd_push(cur, args) -> int:
     """Отправить коммиты в GitHub, не показывая токен агенту.
 
@@ -714,47 +980,22 @@ def cmd_push(cur, args) -> int:
     work = Path(args.dir).expanduser().resolve()
     if not (work / ".git").is_dir():
         raise SystemExit(f"{work} — не git-репозиторий")
-    def git(*argv, env_extra=None):
-        env = os.environ.copy()
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        if env_extra:
-            env.update(env_extra)
-        return subprocess.run(["git", "-C", str(work), *argv], capture_output=True, text=True, env=env, timeout=300)
-
-    branch = args.branch or git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
-    if branch == "HEAD":
-        raise SystemExit("не удалось определить ветку — задайте --branch")
-    clean_remote = git("remote", "get-url", "origin").stdout.strip()
-    m = re.search(r"github\.com[:/]+([^/]+)/([^/\s]+?)(?:\.git)?$", clean_remote or "")
-    if not m:
-        raise SystemExit(f"origin не похож на GitHub: {clean_remote or '—'}")
-    repo = args.repo or f"{m.group(1)}/{m.group(2)}"
     token = secrets_of(cur, conn["id"]).get("TOKEN", "")
     if not token:
         raise SystemExit("в коннекте нет секрета TOKEN")
-    url = f"https://x-access-token:{token}@github.com/{repo}.git"
 
     started = time.monotonic()
-    try:
-        git("remote", "set-url", "origin", url)
-        res = git("push", "origin", f"HEAD:refs/heads/{branch}")
-    finally:
-        git("remote", "set-url", "origin", clean_remote or f"https://github.com/{repo}.git")
+    ok, text = git_push_for_token(token, work, args.branch, args.repo)
     ms = int((time.monotonic() - started) * 1000)
-    ok = res.returncode == 0
-    out = (res.stdout + res.stderr).replace(token, "***").strip()
-    last = out.splitlines()[-1] if out else ""
     cur.execute(
         "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms) "
         "values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (conn["id"], "github", "push", "write", "ok" if ok else "error",
          None if ok else f"exit {res.returncode}", "cli", os.environ.get("USER", "?"), ms),
     )
-    audit(cur, "push", conn["id"], {"repo": repo, "branch": branch, "ok": ok, "dir": str(work)})
+    audit(cur, "push", conn["id"], {"ok": ok, "dir": str(work)})
     cur.connection.commit()
-    print(f"{'OK  ' if ok else 'FAIL'} {repo} {branch}  {last}  {ms} ms")
-    if not ok:
-        print(out[-600:])
+    print(f"{'OK  ' if ok else 'FAIL'} {text}  {ms} ms")
     return 0 if ok else 1
 
 
@@ -810,6 +1051,20 @@ def main() -> int:
     p.add_argument("--repo", help="owner/name, если origin не по GitHub-адресу")
     p.add_argument("--branch", help="ветка (по умолчанию текущая)")
     p.set_defaults(fn=cmd_push)
+
+    p = sub.add_parser("invoke", help="выполнить объявленную операцию")
+    p.add_argument("connection")
+    p.add_argument("op")
+    p.add_argument("--param", action="append", metavar="KEY=VALUE")
+    p.add_argument("--origin", choices=("chat", "telegram", "max", "cli"),
+                   help="канал, откуда пришёл запрос; туда уйдёт согласование")
+    p.add_argument("--approval", help="id уже подтверждённого согласования")
+    p.set_defaults(fn=cmd_invoke)
+
+    p = sub.add_parser("approve", help="подтвердить согласование")
+    p.add_argument("id")
+    p.add_argument("--deny", action="store_true")
+    p.set_defaults(fn=cmd_approve)
 
     p = sub.add_parser("audit"); p.add_argument("-n", type=int, default=20); p.set_defaults(fn=cmd_audit)
 

@@ -6,6 +6,24 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `connctl.py invoke <connection> <op> --param k=v --origin chat|telegram|max`:
+  executes a declared operation, checks the published service limit against the
+  journal, and for `irreversible` operations asks for approval **in the channel the
+  request came from** (`--origin`). `connctl.py approve <id> [--deny]` decides it.
+- Executors: `github.push`, `github.list_repos`, `github.create_repo`,
+  `github.create_release`, `telegram-bots.send_message`, `max-bots.send_message`,
+  `brevo.send_email`. Others answer «исполнитель ещё не реализован» instead of
+  pretending to work.
+- Migration 011: `conn.approvals` (origin, expires in an hour, one-shot) and
+  `conn.calls.approval_id`.
+
+### Added
+- `connctl.py push --dir <repo>`: pushes commits to GitHub through the connector —
+  the token is used inside one call and never leaves the registry. Default
+  connection resolves by label (`github:git`), so `--connection` may be omitted.
+- Connection lookup accepts a bare label («git»), not only `id` and `provider:label`.
+
+### Added
 - `conn.operations` and the manifest of operations per provider: `read`, `write`
   or `irreversible`, a JSON-schema of parameters, and the service limit published
   in the provider documentation with the date it was checked (26 operations across
