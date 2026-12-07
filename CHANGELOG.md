@@ -6,6 +6,15 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `connctl.py report` — матрица обкатки: сколько операций объявлено у каждого
+  провайдера (read/write/irreversible), сколько вызовов уже прошло и с каким
+  исходом. Это стартовая точка для «обкатки» коннекта.
+- Migration 012 fills operations for Google Drive, Calendar, Яндекс Диск,
+  Директ, Поиск/Wordstat, Яндекс Календарь и ВПС (24 операции; всего 50), and adds
+  `conn.providers.ops_note` for providers whose contract is not verified yet
+  (Яндекс Маркет, Яндекс Путешествия) — вместо выдуманных методов.
+
+### Added
 - `connctl.py invoke <connection> <op> --param k=v --origin chat|telegram|max`:
   executes a declared operation, checks the published service limit against the
   journal, and for `irreversible` operations asks for approval **in the channel the

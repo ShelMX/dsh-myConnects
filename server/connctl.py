@@ -686,6 +686,39 @@ def cmd_check(cur, args) -> int:
     return 0 if bad == 0 else 1
 
 
+def cmd_report(cur, args) -> int:
+    """Матрица обкатки: что объявлено, что уже вызывалось и с каким исходом."""
+    cur.execute(
+        """
+        select p.code, p.title,
+               count(o.op_id) as ops,
+               count(*) filter (where o.side = 'read') as rd,
+               count(*) filter (where o.side = 'write') as wr,
+               count(*) filter (where o.side = 'irreversible') as irr,
+               (select status from conn.calls c where c.provider_code = p.code order by c.id desc limit 1) as last_status,
+               (select count(*) from conn.calls c where c.provider_code = p.code and c.status = 'ok') as ok_calls,
+               (select count(*) from conn.calls c where c.provider_code = p.code) as calls
+        from conn.providers p
+        left join conn.operations o on o.provider_code = p.code
+        group by p.code, p.title
+        order by ops desc, p.code
+        """
+    )
+    rows = []
+    for code, title, ops, rd, wr, irr, last_status, ok_calls, calls in cur.fetchall():
+        if ops == 0:
+            state = "—"
+        elif calls == 0:
+            state = f"не обкатан ({ops})"
+        else:
+            state = f"{ok_calls}/{calls} вызовов ok"
+        rows.append((code, title[:26], f"{ops} ({rd}ч/{wr}п/{irr}н)", state, last_status or ""))
+    print_table(rows, ["провайдер", "название", "операций ч/п/н", "обкатка", "последний статус"])
+    print("\nч = read, п = write, н = irreversible. Следующий шаг обкатки — вызвать по одной")
+    print("операции каждого типа: connctl.py invoke <коннект> <операция> --param ... --origin chat")
+    return 0
+
+
 def cmd_audit(cur, args) -> int:
     cur.execute("select at, actor, action, coalesce(connection::text,''), detail from conn.audit order by id desc limit %s", (args.n,))
     rows = [(str(at)[:19], actor, action, cid[:8], json.dumps(detail, ensure_ascii=False)[:60]) for at, actor, action, cid, detail in cur.fetchall()]
@@ -1065,6 +1098,9 @@ def main() -> int:
     p.add_argument("id")
     p.add_argument("--deny", action="store_true")
     p.set_defaults(fn=cmd_approve)
+
+    p = sub.add_parser("report", help="матрица обкатки: операции и исходы вызовов")
+    p.set_defaults(fn=cmd_report)
 
     p = sub.add_parser("audit"); p.add_argument("-n", type=int, default=20); p.set_defaults(fn=cmd_audit)
 
