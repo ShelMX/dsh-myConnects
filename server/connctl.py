@@ -23,6 +23,7 @@ import argparse
 import base64
 import imaplib
 import json
+import time
 import os
 import re
 import secrets as pysecrets
@@ -140,6 +141,17 @@ def resolve(cur, ref: str) -> dict:
     if len(rows) == 1:
         return dict(zip(("id", "provider", "label", "scope", "transport", "settings", "status"), rows[0]))
     if not rows:
+        # Третья форма: одна метка без провайдера — «git», «brevo Times».
+        cur.execute(
+            "select c.id::text, c.provider, c.label, c.scope_kind, c.transport, c.settings, c.status "
+            "from conn.connections c where c.label = %s order by c.created_at",
+            (ref,),
+        )
+        by_label = cur.fetchall()
+        if len(by_label) == 1:
+            return dict(zip(("id", "provider", "label", "scope", "transport", "settings", "status"), by_label[0]))
+        if len(by_label) > 1:
+            raise SystemExit(f"метка {ref} есть у нескольких подключений — укажите <провайдер>:<метка>")
         raise SystemExit(f"подключение не найдено: {ref}")
     raise SystemExit(f"подключений несколько ({len(rows)}), уточните: {ref}:<label>")
 
@@ -689,6 +701,63 @@ def cmd_rm(cur, args) -> int:
     return 0
 
 
+def cmd_push(cur, args) -> int:
+    """Отправить коммиты в GitHub, не показывая токен агенту.
+
+    Токен живёт только в реестре: команда подставляет его в URL удалённого
+    репозитория на время одного `git push`, затем возвращает чистый адрес.
+    Так агент получает возможность, а не секрет.
+    """
+    conn = resolve(cur, args.connection)
+    if conn["provider"] != "github":
+        raise SystemExit(f"коннект {conn['label']} — провайдер {conn['provider']}, а нужен github")
+    work = Path(args.dir).expanduser().resolve()
+    if not (work / ".git").is_dir():
+        raise SystemExit(f"{work} — не git-репозиторий")
+    def git(*argv, env_extra=None):
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(["git", "-C", str(work), *argv], capture_output=True, text=True, env=env, timeout=300)
+
+    branch = args.branch or git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    if branch == "HEAD":
+        raise SystemExit("не удалось определить ветку — задайте --branch")
+    clean_remote = git("remote", "get-url", "origin").stdout.strip()
+    m = re.search(r"github\.com[:/]+([^/]+)/([^/\s]+?)(?:\.git)?$", clean_remote or "")
+    if not m:
+        raise SystemExit(f"origin не похож на GitHub: {clean_remote or '—'}")
+    repo = args.repo or f"{m.group(1)}/{m.group(2)}"
+    token = secrets_of(cur, conn["id"]).get("TOKEN", "")
+    if not token:
+        raise SystemExit("в коннекте нет секрета TOKEN")
+    url = f"https://x-access-token:{token}@github.com/{repo}.git"
+
+    started = time.monotonic()
+    try:
+        git("remote", "set-url", "origin", url)
+        res = git("push", "origin", f"HEAD:refs/heads/{branch}")
+    finally:
+        git("remote", "set-url", "origin", clean_remote or f"https://github.com/{repo}.git")
+    ms = int((time.monotonic() - started) * 1000)
+    ok = res.returncode == 0
+    out = (res.stdout + res.stderr).replace(token, "***").strip()
+    last = out.splitlines()[-1] if out else ""
+    cur.execute(
+        "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms) "
+        "values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (conn["id"], "github", "push", "write", "ok" if ok else "error",
+         None if ok else f"exit {res.returncode}", "cli", os.environ.get("USER", "?"), ms),
+    )
+    audit(cur, "push", conn["id"], {"repo": repo, "branch": branch, "ok": ok, "dir": str(work)})
+    cur.connection.commit()
+    print(f"{'OK  ' if ok else 'FAIL'} {repo} {branch}  {last}  {ms} ms")
+    if not ok:
+        print(out[-600:])
+    return 0 if ok else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -734,6 +803,13 @@ def main() -> int:
     p.add_argument("ref", nargs="?")
     p.add_argument("--all", action="store_true")
     p.set_defaults(fn=cmd_check)
+
+    p = sub.add_parser("push", help="отправить коммиты в GitHub через коннект")
+    p.add_argument("--connection", default="git", help="метка или id коннекта github")
+    p.add_argument("--dir", required=True, help="каталог git-репозитория")
+    p.add_argument("--repo", help="owner/name, если origin не по GitHub-адресу")
+    p.add_argument("--branch", help="ветка (по умолчанию текущая)")
+    p.set_defaults(fn=cmd_push)
 
     p = sub.add_parser("audit"); p.add_argument("-n", type=int, default=20); p.set_defaults(fn=cmd_audit)
 
