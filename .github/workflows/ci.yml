@@ -17,6 +17,6 @@ jobs:
       - name: Panel syntax
         run: node --check panel/connectors-panel/client.js
       - name: Host route tests
-        run: node --test tests/
+        run: node --test tests/*.test.mjs
       - name: Plugin manifest
         run: python3 -c "import json;json.load(open('panel/connectors-panel/package.json'))"

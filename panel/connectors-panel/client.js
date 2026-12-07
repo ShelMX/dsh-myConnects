@@ -139,7 +139,18 @@ window.__ModuleLoader__.load({
           (p && p.title) || item.provider),
         h('div', { style: { fontSize: 10.5, color: C.dim, marginTop: 2 } },
           `${SCOPE[item.scope] || item.scope} · ${TRANSPORT[item.transport] || item.transport} · полей ${item.secrets.length}`,
-          item.used ? ` · использован ${item.used}` : ' · не использовался'))
+          item.used ? ` · использован ${item.used}` : ' · не использовался'),
+        // Ссылки и число методов видны в списке, не только в карточке: иначе
+        // «где документация» — законный вопрос.
+        (p && (p.docsUrl || store.operations.some((o) => o.provider === item.provider)))
+          ? h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'baseline', marginTop: 3, fontSize: 10.5 } },
+              h('span', { style: { color: C.dim } }, `методов ${store.operations.filter((o) => o.provider === item.provider).length}`),
+              p && p.docsUrl ? h('a', {
+                href: p.docsUrl, target: '_blank', rel: 'noreferrer',
+                onClick: (e) => e.stopPropagation(),
+                style: { color: C.accent, textDecoration: 'none' },
+              }, 'документация API') : null)
+          : null)
     }
 
     function Editor({ item }) {
