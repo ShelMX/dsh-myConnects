@@ -994,20 +994,17 @@ def run_max_send_message(secrets, params):
 
 
 def run_max_edit_message(secrets, params):
-    """Правит текст своего сообщения: квитанция превращается в статус и в ответ."""
+    # Правит текст своего сообщения: квитанция превращается в статус и в ответ.
     body = {"text": str(params["text"])}
     if params.get("format"):
         body["format"] = str(params["format"])
-    if params.get("attachments"):
-        attachments = params["attachments"]
-        body["attachments"] = json.loads(attachments) if isinstance(attachments, str) else attachments
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PUT", "/messages",
                                 {"message_id": str(params["message_id"])}, body)
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_answer_callback(secrets, params):
-    """Гасит «часики» у инлайн-кнопки."""
+    # Гасит «часики» у инлайн-кнопки.
     body = {"callback_id": str(params["callback_id"])}
     if params.get("notification"):
         body["notification"] = str(params["notification"])
@@ -1043,38 +1040,54 @@ def run_max_set_commands(secrets, params):
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
+def _max_upload(secrets, kind, paths):
+    # Загружает файлы и возвращает список attachments для одного сообщения.
+    attachments = []
+    for path in paths:
+        code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": kind})
+        upload = data.get("url") if isinstance(data, dict) else None
+        if not (200 <= code < 300 and upload):
+            raise SystemExit(f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:160]}")
+        boundary = "----dsh" + pysecrets.token_hex(8)
+        payload = open(path, "rb").read()
+        head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; "
+                f"filename=\"{os.path.basename(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
+        raw = head + payload + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(upload, data=raw, method="POST")
+        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+        with urllib.request.urlopen(req, timeout=120, context=ssl.create_default_context()) as r:
+            uploaded = _as_json(r.read().decode("utf-8", "replace"))
+        if kind == "image" and isinstance(uploaded.get("photos"), dict):
+            attachments.append({"type": "image", "payload": {"photos": uploaded["photos"]}})
+        elif isinstance(uploaded.get("token"), str):
+            attachments.append({"type": kind, "payload": {"token": uploaded["token"]}})
+        else:
+            raise SystemExit(f"непонятный ответ загрузки: {json.dumps(uploaded, ensure_ascii=False)[:160]}")
+    return attachments
+
+
 def run_max_send_media(secrets, params):
-    """Два шага: ссылка на загрузку → байты → сообщение с вложением."""
-    chat, path = params.get("chat_id"), params.get("path")
+    # Файлы или картинки одним сообщением: paths=[...], type=image|file.
+    chat = params.get("chat_id")
     kind = params.get("type") or "image"
-    if not (chat and path):
-        raise SystemExit("нужны параметры chat_id и path")
-    if not os.path.exists(path):
-        raise SystemExit(f"файл не найден: {path}")
-    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": kind})
-    upload = data.get("url") if isinstance(data, dict) else None
-    if not (200 <= code < 300 and upload):
-        return False, f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:200]}"
-    boundary = "----dsh" + pysecrets.token_hex(8)
-    payload = open(path, "rb").read()
-    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; "
-            f"filename=\"{os.path.basename(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
-    raw = head + payload + f"\r\n--{boundary}--\r\n".encode()
-    req = urllib.request.Request(upload, data=raw, method="POST")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    with urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context()) as r:
-        uploaded = _as_json(r.read().decode("utf-8", "replace"))
-    if kind == "image" and isinstance(uploaded.get("photos"), dict):
-        # MAX ждёт payload вида {"photos": {...}} — с плоским словарём отвечает
-        # 400 proto.payload "No photos, url or token provided".
-        attachment = {"type": "image", "payload": {"photos": uploaded["photos"]}}
-    elif isinstance(uploaded.get("token"), str):
-        attachment = {"type": kind, "payload": {"token": uploaded["token"]}}
+    raw = params.get("paths") or params.get("path")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            paths = parsed if isinstance(parsed, list) else [raw]
+        except ValueError:
+            paths = [part for part in raw.split(",") if part.strip()]
     else:
-        attachment = {"type": kind, "payload": uploaded}
-    msg = {"text": params.get("caption") or "", "attachments": [attachment]}
+        paths = list(raw or [])
+    if not (chat and paths):
+        raise SystemExit("нужны параметры chat_id и paths")
+    missing = [item for item in paths if not os.path.exists(item)]
+    if missing:
+        raise SystemExit(f"файл не найден: {missing[0]}")
+    attachments = _max_upload(secrets, kind, paths)
+    msg = {"text": params.get("caption") or "", "attachments": attachments}
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, msg)
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_send_action(secrets, params):
