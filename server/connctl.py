@@ -28,6 +28,7 @@ import os
 import re
 import secrets as pysecrets
 import smtplib
+import ssl
 import socket
 import subprocess
 import urllib.error
@@ -157,8 +158,15 @@ def resolve(cur, ref: str) -> dict:
 
 
 def secrets_of(cur, connection: str) -> dict[str, str]:
+    """Секреты коннекта плюс его настройки: чат по умолчанию нужен расписанию."""
     cur.execute("select name, cipher from conn.secrets where connection = %s", (connection,))
-    return {name: decrypt(blob) for name, blob in cur.fetchall()}
+    out = {name: decrypt(blob) for name, blob in cur.fetchall()}
+    cur.execute("select settings from conn.connections where id = %s", (connection,))
+    row = cur.fetchone()
+    settings = (row[0] if row and row[0] else {}) or {}
+    if settings.get("default_chat_id"):
+        out["DEFAULT_CHAT_ID"] = str(settings["default_chat_id"])
+    return out
 
 
 # ------------------------------------------------------------------ проверки
@@ -570,6 +578,11 @@ def cmd_ops(cur, args) -> int:
     cur.execute(
         "select provider_code, op_id, title, side, service_limit from conn.operations "
         f"{where} order by provider_code, side desc, op_id", params)
+    if getattr(args, "json", False):
+        payload = [{"provider": r[0], "op": r[1], "title": r[2], "side": r[3],
+                    "limit": r[4]} for r in cur.fetchall()]
+        print(json.dumps({"operations": payload}, ensure_ascii=False, indent=2))
+        return 0
     rows = []
     for provider, op, title, side, limit in cur.fetchall():
         lim = limit or {}
@@ -585,7 +598,14 @@ def cmd_list(cur, args) -> int:
         "from conn.connections c left join conn.secrets s on s.connection = c.id "
         "group by c.id order by c.provider, c.label"
     )
-    rows = [(r[0][:8], r[1], r[2], r[3], r[4], r[5], r[6]) for r in cur.fetchall()]
+    fetched = cur.fetchall()
+    if getattr(args, "json", False):
+        print(json.dumps({"connections": [
+            {"id": r[0], "provider": r[1], "label": r[2], "scope": r[3],
+             "transport": r[4], "status": r[5], "secrets": r[6]} for r in fetched]},
+            ensure_ascii=False, indent=2))
+        return 0
+    rows = [(r[0][:8], r[1], r[2], r[3], r[4], r[5], r[6]) for r in fetched]
     if not rows:
         print("подключений нет: добавьте через add")
         return 0
@@ -631,7 +651,18 @@ def cmd_secret(cur, args) -> int:
 def cmd_show(cur, args) -> int:
     conn = resolve(cur, args.ref)
     cur.execute("select name, hint, created_at, rotated_at from conn.secrets where connection = %s order by name", (conn["id"],))
-    rows = [(name, hint, str(created)[:16], str(rotated)[:16] if rotated else "—") for name, hint, created, rotated in cur.fetchall()]
+    secret_rows = cur.fetchall()
+    if getattr(args, "json", False):
+        cur.execute("select op_id, side, title from conn.operations where provider_code = %s order by side desc, op_id",
+                    (conn["provider"],))
+        print(json.dumps({"connection": {"id": conn["id"], "provider": conn["provider"], "label": conn["label"],
+                                        "scope": conn["scope"], "transport": conn["transport"],
+                                        "status": conn["status"]},
+                          "secrets": [r[0] for r in secret_rows],
+                          "operations": [{"op": r[0], "side": r[1], "title": r[2]} for r in cur.fetchall()]},
+                         ensure_ascii=False, indent=2))
+        return 0
+    rows = [(name, hint, str(created)[:16], str(rotated)[:16] if rotated else "—") for name, hint, created, rotated in secret_rows]
     print(f"{conn['provider']}:{conn['label']}  id={conn['id']}")
     print(f"область: {conn['scope']}   транспорт: {conn['transport']}   статус: {conn['status']}")
     if rows:
@@ -736,7 +767,19 @@ def cmd_rm(cur, args) -> int:
 
 # ------------------------------------------------------------------ вызовы
 
-def http_json(method: str, url: str, headers: dict, body: dict | None = None, timeout: int = 30):
+CAFILE = "/home/user/conn/russian_trusted_root_ca.pem"
+
+
+def ssl_context(cafile: str | None = None):
+    """Контекст с корневым сертификатом Минцифры: platform-api2.max.ru без него не проверяется."""
+    path = cafile or CAFILE
+    if os.path.exists(path):
+        return ssl.create_default_context(cafile=path)
+    return ssl.create_default_context()
+
+
+def http_json(method: str, url: str, headers: dict, body: dict | None = None, timeout: int = 30,
+              context=None):
     """Один HTTP-вызов с JSON. Возвращает (код, разобранный ответ, секунды)."""
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method=method)
@@ -746,7 +789,7 @@ def http_json(method: str, url: str, headers: dict, body: dict | None = None, ti
         req.add_header("Content-Type", "application/json")
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=context) as r:
             raw = r.read().decode("utf-8", "replace")
             code = r.status
     except urllib.error.HTTPError as exc:
@@ -819,18 +862,6 @@ def run_telegram_send(secrets, params):
     return ok, f"telegram {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
-def run_max_send(secrets, params):
-    chat = params.get("chat_id")
-    text = params.get("text")
-    if not chat or not text:
-        raise SystemExit("нужны параметры chat_id и text")
-    code, data, _ = http_json(
-        "POST", "https://platform-api2.max.ru/messages",
-        {"Authorization": secrets["BOT_TOKEN"]}, {"chat_id": chat, "text": text})
-    ok = 200 <= code < 300
-    return ok, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
-
-
 def run_brevo_send(secrets, params):
     sender = params.get("sender") or secrets.get("BREVO_SENDER_EMAIL")
     to = params.get("to")
@@ -878,13 +909,221 @@ def run_github_create_release(secrets, params):
     return 200 <= code < 300, f"github {code}: {data.get('html_url') or json.dumps(data, ensure_ascii=False)[:200]}"
 
 
+MAX_BASE_PRIMARY = "https://platform-api2.max.ru"
+MAX_BASE_FALLBACK = "https://platform-api.max.ru"
+
+
+def max_call(token: str, method: str, path: str, query: dict | None = None,
+             body: dict | None = None, timeout: int = 30):
+    """MAX Bot API: новый хост с сертификатом Минцифры, при его отсутствии — старый."""
+    q = ("?" + urllib.parse.urlencode(query)) if query else ""
+    headers = {"Authorization": token}
+    try:
+        return (*http_json(method, MAX_BASE_PRIMARY + path + q, headers, body, timeout,
+                           context=ssl_context()), MAX_BASE_PRIMARY)
+    except (urllib.error.URLError, ssl.SSLError) as exc:
+        if "CERTIFICATE" not in str(exc).upper():
+            raise
+        return (*http_json(method, MAX_BASE_FALLBACK + path + q, headers, body, timeout,
+                           context=ssl.create_default_context()), MAX_BASE_FALLBACK)
+
+
+def run_max_get_me(secrets, params):
+    code, data, _, base = max_call(secrets["BOT_TOKEN"], "GET", "/me")
+    return 200 <= code < 300, f"max {code} ({base}): {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_get_updates(secrets, params):
+    q = {"timeout": int(params.get("timeout", 5)), "limit": int(params.get("limit", 10))}
+    if params.get("marker") is not None:
+        q["marker"] = int(params["marker"])
+    if params.get("types"):
+        q["types"] = params["types"]
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", "/updates", q)
+    updates = data.get("updates", []) if isinstance(data, dict) else []
+    kinds = [u.get("update_type") for u in updates]
+    marker = data.get("marker") if isinstance(data, dict) else None
+    return 200 <= code < 300, f"max {code}: {len(updates)} событий {kinds} marker={marker}", {"updates": updates, "marker": marker}
+
+
+def run_max_get_messages(secrets, params):
+    q = {"chat_id": int(params["chat_id"]), "count": int(params.get("count", 10))}
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", "/messages", q)
+    msgs = data.get("messages", []) if isinstance(data, dict) else []
+    return 200 <= code < 300, f"max {code}: {len(msgs)} сообщений"
+
+
+def run_max_get_chat(secrets, params):
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", f"/chats/{int(params['chat_id'])}")
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_get_members(secrets, params):
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET",
+                                f"/chats/{int(params['chat_id'])}/members",
+                                {"count": int(params.get("count", 50))})
+    members = data.get("members", []) if isinstance(data, dict) else []
+    names = [m.get("name") or m.get("username") for m in members]
+    return 200 <= code < 300, f"max {code}: {len(members)} участников {names[:5]}"
+
+
+def run_max_send_message(secrets, params):
+    chat, text = params.get("chat_id"), params.get("text")
+    if not text:
+        raise SystemExit("нужен параметр text")
+    if not chat:
+        chat = secrets.get("DEFAULT_CHAT_ID")
+    if not chat:
+        raise SystemExit("нужен chat_id: в коннекте нет settings.default_chat_id")
+    body = {"text": text}
+    if params.get("format"):
+        body["format"] = params["format"]
+    if params.get("reply_to"):
+        body["link"] = {"type": "reply", "mid": str(params["reply_to"])}
+    if params.get("notify") is not None:
+        body["notify"] = bool(params["notify"])
+    if params.get("attachments"):
+        att = params["attachments"]
+        if isinstance(att, str):
+            att = json.loads(att)
+        if not isinstance(att, list):
+            raise SystemExit("attachments — массив вложений MAX (inline_keyboard, image, …)")
+        body["attachments"] = att
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, body)
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_edit_message(secrets, params):
+    """Правит текст своего сообщения: квитанция превращается в статус и в ответ."""
+    body = {"text": str(params["text"])}
+    if params.get("format"):
+        body["format"] = str(params["format"])
+    if params.get("attachments"):
+        attachments = params["attachments"]
+        body["attachments"] = json.loads(attachments) if isinstance(attachments, str) else attachments
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PUT", "/messages",
+                                {"message_id": str(params["message_id"])}, body)
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_max_answer_callback(secrets, params):
+    """Гасит «часики» у инлайн-кнопки."""
+    body = {"callback_id": str(params["callback_id"])}
+    if params.get("notification"):
+        body["notification"] = str(params["notification"])
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/answers", None, body)
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_max_set_commands(secrets, params):
+    """Объявить команды бота: MAX показывает их подсказкой при вводе «/».
+
+    Формат (docs): {"commands": [{"name": "compress", "description": "…"}]},
+    до 32 команд, name 1..64 символа, description 1..128.
+    """
+    commands = params.get("commands") or []
+    if isinstance(commands, str):
+        commands = json.loads(commands)
+    if not isinstance(commands, list):
+        raise SystemExit("commands — массив вида [{name, description}]")
+    if len(commands) > 32:
+        raise SystemExit(f"MAX принимает до 32 команд, пришло {len(commands)}")
+    cleaned = []
+    for item in commands:
+        if not isinstance(item, dict):
+            raise SystemExit("каждая команда — объект {name, description}")
+        name = str(item.get("name", "")).strip().lstrip("/")
+        if not 1 <= len(name) <= 64:
+            raise SystemExit(f"имя команды должно быть 1..64 символа: {name!r}")
+        desc = str(item.get("description", ""))
+        if len(desc) > 128:
+            raise SystemExit(f"описание команды {name}: до 128 символов")
+        cleaned.append({"name": name, **({"description": desc} if desc else {})})
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PATCH", "/me/commands", {}, {"commands": cleaned})
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_send_media(secrets, params):
+    """Два шага: ссылка на загрузку → байты → сообщение с вложением."""
+    chat, path = params.get("chat_id"), params.get("path")
+    kind = params.get("type") or "image"
+    if not (chat and path):
+        raise SystemExit("нужны параметры chat_id и path")
+    if not os.path.exists(path):
+        raise SystemExit(f"файл не найден: {path}")
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": kind})
+    upload = data.get("url") if isinstance(data, dict) else None
+    if not (200 <= code < 300 and upload):
+        return False, f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:200]}"
+    boundary = "----dsh" + pysecrets.token_hex(8)
+    payload = open(path, "rb").read()
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; "
+            f"filename=\"{os.path.basename(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
+    raw = head + payload + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(upload, data=raw, method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    with urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context()) as r:
+        uploaded = _as_json(r.read().decode("utf-8", "replace"))
+    if kind == "image" and isinstance(uploaded.get("photos"), dict):
+        # MAX ждёт payload вида {"photos": {...}} — с плоским словарём отвечает
+        # 400 proto.payload "No photos, url or token provided".
+        attachment = {"type": "image", "payload": {"photos": uploaded["photos"]}}
+    elif isinstance(uploaded.get("token"), str):
+        attachment = {"type": kind, "payload": {"token": uploaded["token"]}}
+    else:
+        attachment = {"type": kind, "payload": uploaded}
+    msg = {"text": params.get("caption") or "", "attachments": [attachment]}
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, msg)
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+
+
+def run_max_send_action(secrets, params):
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST",
+                                f"/chats/{int(params['chat_id'])}/actions",
+                                {"action": params.get("action") or "typing_on"})
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_max_delete_message(secrets, params):
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "DELETE", "/messages",
+                                {"message_id": str(params["message_id"])})
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def run_max_set_commands(secrets, params):
+    commands = params.get("commands") or []
+    if isinstance(commands, str):
+        commands = json.loads(commands)
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PATCH", "/me/commands", None, {"commands": commands})
+    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+
+
+def _as_json(raw: str):
+    try:
+        return json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        return {"raw": raw[:2000]}
+
+
 EXECUTORS = {
     ("github", "push"): run_github_push,
     ("github", "list_repos"): run_github_list_repos,
     ("github", "create_repo"): run_github_create_repo,
     ("github", "create_release"): run_github_create_release,
     ("telegram-bots", "send_message"): run_telegram_send,
-    ("max-bots", "send_message"): run_max_send,
+    ("max-bots", "send_message"): run_max_send_message,
+    ("max-bots", "edit_message"): run_max_edit_message,
+    ("max-bots", "answer_callback"): run_max_answer_callback,
+    ("max-bots", "set_commands"): run_max_set_commands,
+    ("max-bots", "get_me"): run_max_get_me,
+    ("max-bots", "get_updates"): run_max_get_updates,
+    ("max-bots", "get_messages"): run_max_get_messages,
+    ("max-bots", "get_chat"): run_max_get_chat,
+    ("max-bots", "get_chat_members"): run_max_get_members,
+    ("max-bots", "send_media"): run_max_send_media,
+    ("max-bots", "send_action"): run_max_send_action,
+    ("max-bots", "delete_message"): run_max_delete_message,
+    ("max-bots", "set_commands"): run_max_set_commands,
     ("brevo", "send_email"): run_brevo_send,
 }
 
@@ -908,33 +1147,32 @@ def limit_of(cur, op: dict) -> tuple[bool, str]:
     return True, f"{used + 1}/{requests} за {per}"
 
 
-def cmd_invoke(cur, args) -> int:
-    """Выполнить объявленную операцию. Необратимые — только после согласования."""
-    conn = resolve(cur, args.connection)
+def _prepare(cur, connection: str, op_code: str, params: dict, origin: str) -> tuple[dict, dict]:
+    """Коннект и объявление операции; параметры приводятся к схеме."""
+    conn = resolve(cur, connection)
     cur.execute(
         "select provider_code, op_id, title, side, params, service_limit from conn.operations "
-        "where provider_code = %s and op_id = %s", (conn["provider"], args.op))
+        "where provider_code = %s and op_id = %s", (conn["provider"], op_code))
     row = cur.fetchone()
     if not row:
-        raise SystemExit(f"у {conn['provider']} нет операции {args.op} — см. connctl.py ops {conn['provider']}")
+        raise SystemExit(f"у {conn['provider']} нет операции {op_code} — см. connctl.py ops {conn['provider']}")
     op = dict(zip(("provider_code", "op_id", "title", "side", "params", "service_limit"), row))
     op["connection_id"] = conn["id"]
-    params = dict(op.get("params") or {})
-    for item in args.param or []:
-        if "=" not in item:
-            raise SystemExit(f"параметр без '=': {item}")
-        k, v = item.split("=", 1)
-        params[k] = v
-    # числа, которые пришли строками, приводим к int там, где схема этого ждёт
+    merged = dict(op.get("params") or {})
+    for key, value in (params or {}).items():
+        merged[key] = value
     for key, spec in ((op.get("params") or {}).get("properties") or {}).items():
-        if isinstance(spec, dict) and spec.get("type") == "integer" and key in params and isinstance(params[key], str):
+        if isinstance(spec, dict) and spec.get("type") == "integer" and key in merged and isinstance(merged[key], str):
             try:
-                params[key] = int(params[key])
+                merged[key] = int(merged[key])
             except ValueError:
                 pass
+    return conn, op, merged
 
-    origin = args.origin or "cli"
-    if op["side"] == "irreversible" and not args.approval:
+
+def _run_op(cur, conn: dict, op: dict, params: dict, origin: str, approval: str | None) -> dict:
+    """Один вызов операции: согласование, лимит, исполнитель, аудит. Результат — словарь."""
+    if op["side"] == "irreversible" and not approval:
         cur.execute(
             "insert into conn.approvals (connection_id, provider_code, op_id, side, params, origin) "
             "values (%s,%s,%s,%s,%s,%s) returning id::text, expires_at",
@@ -945,55 +1183,87 @@ def cmd_invoke(cur, args) -> int:
             "values (%s,%s,%s,%s,'approval_required','pending',%s,%s,%s)",
             (conn["id"], conn["provider"], op["op_id"], op["side"], origin, os.environ.get("USER", "?"), approval_id))
         cur.connection.commit()
-        print(json.dumps({"status": "approval_required", "approval": approval_id, "origin": origin,
-                          "expires": str(expires), "op": op["op_id"], "side": op["side"],
-                          "confirm": f"connctl.py approve {approval_id}"}, ensure_ascii=False))
-        return 2
+        return {"ok": False, "status": "approval_required", "approval": approval_id, "origin": origin,
+                "expires": str(expires), "op": op["op_id"], "side": op["side"],
+                "confirm": f"connctl.py approve {approval_id}"}
 
     if op["side"] == "irreversible":
-        cur.execute("select status, params from conn.approvals where id = %s", (args.approval,))
+        cur.execute("select status from conn.approvals where id = %s", (approval,))
         got = cur.fetchone()
         if not got or got[0] != "approved":
-            raise SystemExit(f"согласование {args.approval} не подтверждено")
+            return {"ok": False, "error": f"согласование {approval} не подтверждено"}
 
     fits, note = limit_of(cur, op)
-    started = time.monotonic()
     if not fits:
         cur.execute(
             "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor) "
             "values (%s,%s,%s,%s,'denied','limit',%s,%s)",
             (conn["id"], conn["provider"], op["op_id"], op["side"], origin, os.environ.get("USER", "?")))
         cur.connection.commit()
-        print(f"DENIED {op['op_id']}: {note}")
-        return 1
+        return {"ok": False, "error": f"лимит сервиса исчерпан: {note}"}
 
     executor = EXECUTORS.get((conn["provider"], op["op_id"]))
     if executor is None:
-        raise SystemExit(f"исполнитель для {conn['provider']}.{op['op_id']} ещё не реализован")
+        return {"ok": False, "error": f"исполнитель для {conn['provider']}.{op['op_id']} ещё не реализован"}
     secrets = secrets_of(cur, conn["id"])
+    started = time.monotonic()
+    raw = None
     try:
-        ok, text = executor(secrets, params)
+        result = executor(secrets, params)
+        if isinstance(result, tuple) and len(result) == 3:
+            ok, text, raw = result
+        else:
+            ok, text = result
         status, code = ("ok", None) if ok else ("error", "service")
-    except SystemExit:
-        raise
-    except Exception as exc:  # сеть, DNS, таймаут — это ошибка вызова, а не программы
+    except SystemExit as exc:
+        ok, text, status, code = False, str(exc), "error", "params"
+    except Exception as exc:  # сеть, DNS, таймаут — ошибка вызова, а не программы
         ok, text, status, code = False, f"{type(exc).__name__}: {exc}", "error", "exception"
     ms = int((time.monotonic() - started) * 1000)
     cur.execute(
         "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms, approval_id) "
         "values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (conn["id"], conn["provider"], op["op_id"], op["side"], status, code, origin,
-         os.environ.get("USER", "?"), ms, args.approval))
-    if args.approval:
+         os.environ.get("USER", "?"), ms, approval))
+    if approval:
         cur.execute("update conn.approvals set status='approved', decided_at=now(), decided_via=%s, result=%s where id=%s",
-                    (origin, json.dumps({"ok": ok, "text": text[:400]}, ensure_ascii=False), args.approval))
+                    (origin, json.dumps({"ok": ok, "text": str(text)[:400]}, ensure_ascii=False), approval))
         cur.execute("update conn.calls set status=%s where approval_id=%s and status='approval_required'",
-                    (status, args.approval))
+                    (status, approval))
     audit(cur, "invoke", conn["id"], {"op": op["op_id"], "side": op["side"], "ok": ok, "origin": origin, "ms": ms})
     cur.connection.commit()
-    print(f"{'OK  ' if ok else 'FAIL'} {conn['provider']}.{op['op_id']}  {note}  {ms} ms")
-    print(text)
-    return 0 if ok else 1
+    out = {"ok": ok, "text": str(text), "op": op["op_id"], "side": op["side"], "ms": ms}
+    if raw is not None:
+        out["raw"] = raw
+    return out
+
+
+def invoke_op(cur, connection: str, op_code: str, params: dict, origin: str = "max",
+              approval: str | None = None) -> dict:
+    """Вызов операции из HTTP-канала (conn_api): тот же путь, что у CLI, но без печати."""
+    try:
+        conn, op, merged = _prepare(cur, connection, op_code, params, origin)
+    except SystemExit as exc:
+        return {"ok": False, "error": str(exc)}
+    return _run_op(cur, conn, op, merged, origin, approval)
+
+
+def cmd_invoke(cur, args) -> int:
+    """Выполнить объявленную операцию из терминала. Необратимые — только после согласования."""
+    params = {}
+    for item in args.param or []:
+        if "=" not in item:
+            raise SystemExit(f"параметр без '=': {item}")
+        key, value = item.split("=", 1)
+        params[key] = value
+    out = invoke_op(cur, args.connection, args.op, params, args.origin or "cli", args.approval)
+    if out.get("status") == "approval_required":
+        print(json.dumps(out, ensure_ascii=False))
+        return 2
+    ms = out.get("ms")
+    print(f"{'OK  ' if out.get('ok') else 'FAIL'} {out.get('op') or args.op}  {ms if ms is not None else ''} ms".rstrip())
+    print(out.get("text") or out.get("error") or "")
+    return 0 if out.get("ok") else 1
 
 
 def cmd_approve(cur, args) -> int:
@@ -1038,7 +1308,7 @@ def cmd_push(cur, args) -> int:
         "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms) "
         "values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (conn["id"], "github", "push", "write", "ok" if ok else "error",
-         None if ok else (text[:160] or "push failed"), "cli", os.environ.get("USER", "?"), ms),
+         None if ok else (text.split(":", 1)[-1].strip()[:160] or "error"), "cli", os.environ.get("USER", "?"), ms),
     )
     audit(cur, "push", conn["id"], {"ok": ok, "dir": str(work)})
     cur.connection.commit()
@@ -1053,9 +1323,12 @@ def main() -> int:
     p = sub.add_parser("providers")
     p.add_argument("--long", action="store_true", help="печатать ссылки поддержки целиком")
     p.set_defaults(fn=cmd_providers)
-    p = sub.add_parser("list"); p.set_defaults(fn=cmd_list)
+    p = sub.add_parser("list")
+    p.add_argument("--json", action="store_true", help="машинный вывод для агента")
+    p.set_defaults(fn=cmd_list)
     p = sub.add_parser("ops")
     p.add_argument("provider", nargs="?", help="код провайдера; без него — все")
+    p.add_argument("--json", action="store_true", help="машинный вывод для агента")
     p.set_defaults(fn=cmd_ops)
 
     p = sub.add_parser("add")
@@ -1074,7 +1347,10 @@ def main() -> int:
     p.add_argument("--stdin", action="store_true")
     p.set_defaults(fn=cmd_secret)
 
-    p = sub.add_parser("show"); p.add_argument("ref"); p.set_defaults(fn=cmd_show)
+    p = sub.add_parser("show")
+    p.add_argument("ref")
+    p.add_argument("--json", action="store_true", help="машинный вывод для агента")
+    p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser("scope")
     p.add_argument("ref")
