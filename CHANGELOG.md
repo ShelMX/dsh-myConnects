@@ -1,0 +1,20 @@
+# Changelog
+
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] — 2026-12-07
+
+### Added
+- `server/connctl.py`: provider catalogue, connections, grants, encrypted fields,
+  per-provider checks (Telegram, MAX, Gmail IMAP, Yandex Mail, Brevo SMTP, GitHub,
+  Cloudflare, Google token exchange), journal.
+- `server/conn_api.py`: `/health`, `/providers`, `/connections`, `/connections/{ref}`,
+  `/check`, `/logs`, `/catalog` on `127.0.0.1:8010` with a service token.
+- `panel/connectors-panel`: DSH plugin «Подключения» — catalog, list, editor,
+  «Проверить», «Проверить все», journal, filters.
+- `manifests/manifest.example.json` and the provider catalogue shipped with the
+  panel.
+- `docs/ARCHITECTURE.md` and `docs/OPERATIONS.md`.

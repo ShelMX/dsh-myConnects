@@ -1,0 +1,24 @@
+{
+  "code": "example",
+  "title": "Пример сервиса",
+  "kind": "api",
+  "transport": "direct",
+  "docs": "https://example.com/api",
+  "fields": [
+    { "key": "EXAMPLE_API_KEY", "label": "API key", "secret": true, "required": true }
+  ],
+  "operations": [
+    {
+      "id": "ping",
+      "title": "Проверка связи",
+      "side": "read",
+      "service_limit": { "requests": 60, "per": "hour", "checked": "2026-12-07" }
+    },
+    {
+      "id": "send",
+      "title": "Отправить сообщение",
+      "side": "irreversible",
+      "params": { "text": "string" }
+    }
+  ]
+}

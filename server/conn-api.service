@@ -1,0 +1,15 @@
+[Unit]
+Description=Connectors registry API (panel backend)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/home/user
+WorkingDirectory=/home/user/conn
+# Секреты берёт connctl: ключ шифрования и DSN читаются из окружения/файлов пользователя.
+ExecStart=/home/user/conn/venv/bin/python /home/user/conn/conn_api.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

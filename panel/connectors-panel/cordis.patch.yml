@@ -1,0 +1,7 @@
+# Connectors panel — bundle patch.
+#
+# Одна строка: плагин по имени пакета. Host-половина проксирует /api/connectors на
+# conn-api.service (127.0.0.1:8010), браузерная половина рисует пилюлю и панель.
+- insert:
+    - id: connectors-panel
+      name: '@local/connectors-panel'
