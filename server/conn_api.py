@@ -52,14 +52,16 @@ def token() -> str:
 def providers(cur) -> list[dict]:
     cur.execute(
         "select code, title, category, transport, secret_fields, check_kind, notes, "
+        "docs_url, support_url, support_note, "
         "is_custom, coalesce(check_url,''), coalesce(check_header,'') "
         "from conn.providers order by is_custom, category, code"
     )
     return [
         {"code": code, "title": title, "category": category, "transport": transport,
          "fields": fields or [], "check": check_kind, "notes": notes,
+         "docsUrl": docs_url or "", "supportUrl": support_url or "", "supportNote": support_note or "",
          "custom": custom, "checkUrl": check_url, "checkHeader": check_header}
-        for code, title, category, transport, fields, check_kind, notes, custom, check_url, check_header
+        for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header
         in cur.fetchall()
     ]
 

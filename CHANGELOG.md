@@ -5,6 +5,11 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `conn.providers.docs_url`, `support_url`, `support_note`: every provider names
+  its API documentation and the way to reach technical support; the panel shows
+  both links in the catalog and in the connection card.
+
 ## [0.1.0] — 2026-12-07
 
 ### Added

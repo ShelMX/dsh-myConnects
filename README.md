@@ -23,6 +23,11 @@ on the owner's server; the agent asks for a capability, never for a key.
   Telegram, mail) shows the button, and the token is bound to that origin.
 - **Panel** — «Подключения» in the DSH sidebar: catalog, list, editor, checks,
   journal, approvals.
+- **Documentation and support per provider** — every provider row carries
+  `docs_url` (the API contract an agent reads), `support_url` (where a human asks
+  for help) and `support_note` (how to ask, in words). The panel shows both links
+  in the catalog and above the fields of a connection, so nobody has to guess
+  which page describes a token or where to complain when it stops working.
 - **MCP endpoint** — localhost only, one bearer per client, tools `conn_list`,
   `conn_describe`, `conn_call`, `conn_approve`, `conn_job_status`, `conn_cancel`.
 

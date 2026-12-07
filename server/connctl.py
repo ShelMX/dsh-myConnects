@@ -533,9 +533,20 @@ def print_table(rows: list[tuple], headers: list[str]) -> None:
 # -------------------------------------------------------------------- команды
 
 def cmd_providers(cur, args) -> int:
-    cur.execute("select code, title, category, transport, array_length(secret_fields,1) from conn.providers order by category, code")
-    rows = [(code, title, category, transport, n) for code, title, category, transport, n in cur.fetchall()]
-    print_table(rows, ["код", "название", "категория", "транспорт", "полей"])
+    """Каталог провайдеров: что это, сколько полей и где читать контракт с поддержкой."""
+    cur.execute(
+        "select code, title, category, transport, array_length(secret_fields,1), "
+        "coalesce(docs_url,''), coalesce(support_note,'') "
+        "from conn.providers order by category, code"
+    )
+    rows = []
+    for code, title, category, transport, n, docs, note in cur.fetchall():
+        rows.append((code, title, category, transport, n, docs, note[:60]))
+    print_table(rows, ["код", "название", "категория", "транспорт", "полей", "документация", "поддержка"])
+    if getattr(args, "long", False):
+        cur.execute("select code, coalesce(support_url,'') from conn.providers order by category, code")
+        for code, url in cur.fetchall():
+            print(f"{code}: {url}")
     return 0
 
 
@@ -665,7 +676,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("providers").set_defaults(fn=cmd_providers)
+    p = sub.add_parser("providers")
+    p.add_argument("--long", action="store_true", help="печатать ссылки поддержки целиком")
+    p.set_defaults(fn=cmd_providers)
     p = sub.add_parser("list"); p.set_defaults(fn=cmd_list)
 
     p = sub.add_parser("add")

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-TOKEN="$(cat "$HOME/.dsh/conn/api.token" 2>/dev/null || true)"
-[[ -n "$TOKEN" ]] || fail "нет ~/.dsh/conn/api.token — запустите connctl.py init"
+TOKEN="$(cat "$HOME/.dsh/conn/api-token" 2>/dev/null || true)"
+[[ -n "$TOKEN" ]] || fail "нет ~/.dsh/conn/api-token — запустите connctl.py init"
 
 curl -sf http://127.0.0.1:8010/health >/dev/null || fail "conn-api не отвечает на 8010"
 

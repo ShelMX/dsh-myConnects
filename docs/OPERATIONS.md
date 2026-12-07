@@ -4,7 +4,7 @@
 
 ```bash
 curl -s 127.0.0.1:8010/health          # {"ok": true, "db": "ok", "version": "0.1.0"}
-curl -s -H "Authorization: Bearer $(cat ~/.dsh/conn/api.token)" 127.0.0.1:8010/providers | head -c 200
+curl -s -H "Authorization: Bearer $(cat ~/.dsh/conn/api-token)" 127.0.0.1:8010/providers | head -c 200
 ```
 
 ## Daily
