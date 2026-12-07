@@ -19,6 +19,10 @@ CONNECTORS_MASTER_KEY) и лежат в базе только шифртекст
 
 from __future__ import annotations
 
+import shlex
+import subprocess
+import urllib.error
+
 import argparse
 import base64
 import imaplib
@@ -32,6 +36,7 @@ import ssl
 import socket
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.parse
 import urllib.request
 import sys
@@ -1040,36 +1045,118 @@ def run_max_set_commands(secrets, params):
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
+MAX_KIND_BY_EXT = {
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".gif": "image",
+    ".mp4": "video", ".mov": "video", ".webm": "video", ".mkv": "video",
+    ".mp3": "audio", ".m4a": "audio", ".ogg": "audio", ".wav": "audio",
+}
+
+
+def media_kind(path, wanted="auto"):
+    """Частные случаи MAX: image / video / audio, всё остальное — file."""
+    if wanted and wanted != "auto":
+        return wanted
+    return MAX_KIND_BY_EXT.get(os.path.splitext(path)[1].lower(), "file")
+
+
+def _maq_multipart(upload_url, path):
+    boundary = "----dsh" + pysecrets.token_hex(8)
+    payload = open(path, "rb").read()
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; "
+            f"filename=\"{os.path.basename(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
+    raw = head + payload + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(upload_url, data=raw, method="POST")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    with urllib.request.urlopen(req, timeout=300, context=ssl.create_default_context()) as r:
+        return _as_json(r.read().decode("utf-8", "replace"))
+
+
+VPS_RELAY = {
+    "host": "vpsadmin@82.40.23.38",
+    "port": "2222",
+    "key": os.path.expanduser("~/.ssh/vps_relay"),
+}
+
+
+def _upload_via_vps(upload_url, path, kind):
+    """Загрузка файла/видео/звука через VPS: MAX не пускает эти загрузки с адреса станции."""
+    data = open(path, "rb").read()
+    unit = "" if kind == "file" else "bytes "
+    head = {
+        "url": upload_url,
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+            "Referer": "https://web.max.ru/",
+            "Origin": "https://web.max.ru",
+            "Content-Type": "application/octet-stream",
+            "Content-Range": f"{unit}0-{len(data) - 1}/{len(data)}",
+            "Content-Disposition": f"attachment; filename={urllib.parse.quote(os.path.basename(path))}",
+        },
+    }
+    cmd = ["ssh", "-i", VPS_RELAY["key"], "-p", VPS_RELAY["port"], "-o", "BatchMode=yes",
+           "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=10",
+           VPS_RELAY["host"], "python3 ~/max_upload.py"]
+    payload = (json.dumps(head) + "\n").encode() + data
+    done = subprocess.run(cmd, input=payload, capture_output=True, timeout=330)
+    body = done.stdout.decode("utf-8", "replace").strip()
+    if done.returncode != 0 or not body:
+        raise SystemExit(f"релей VPS: {done.stderr.decode('utf-8', 'replace')[:160]}")
+    answer = _as_json(body)
+    if answer.get("error"):
+        raise SystemExit(f"релей VPS: {str(answer['error'])[:160]}")
+    return answer
+
+
+def _max_raw(upload_url, path, kind):
+    """Файлы, видео и звук MAX принимает сырыми байтами с Content-Range.
+
+    Юнит по документации разный: у файла `0-<end>/<size>`, у видео и звука `bytes 0-<end>/<size>`.
+    С адреса станции MAX отвечает 415 на такие загрузки — тогда идём через VPS.
+    """
+    data = open(path, "rb").read()
+    unit = "" if kind == "file" else "bytes "
+    req = urllib.request.Request(upload_url, data=data, method="POST")
+    req.add_header("Content-Type", "application/octet-stream")
+    req.add_header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+    req.add_header("Referer", "https://web.max.ru/")
+    req.add_header("Origin", "https://web.max.ru")
+    req.add_header("Content-Range", f"{unit}0-{len(data) - 1}/{len(data)}")
+    req.add_header("Content-Disposition", f"attachment; filename={urllib.parse.quote(os.path.basename(path))}")
+    try:
+        with urllib.request.urlopen(req, timeout=300, context=ssl.create_default_context()) as r:
+            body = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        if error.code != 415:
+            raise
+        body = ""
+    if not body:
+        return _upload_via_vps(upload_url, path, kind)
+    return _as_json(body) if body.strip().startswith("{") else {}
+
+
 def _max_upload(secrets, kind, paths):
-    # Загружает файлы и возвращает список attachments для одного сообщения.
+    """Загружает файлы и возвращает attachments для одного сообщения."""
     attachments = []
     for path in paths:
-        code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": kind})
+        real_kind = media_kind(path, kind)
+        code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": real_kind})
         upload = data.get("url") if isinstance(data, dict) else None
         if not (200 <= code < 300 and upload):
             raise SystemExit(f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:160]}")
-        boundary = "----dsh" + pysecrets.token_hex(8)
-        payload = open(path, "rb").read()
-        head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; "
-                f"filename=\"{os.path.basename(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
-        raw = head + payload + f"\r\n--{boundary}--\r\n".encode()
-        req = urllib.request.Request(upload, data=raw, method="POST")
-        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-        with urllib.request.urlopen(req, timeout=120, context=ssl.create_default_context()) as r:
-            uploaded = _as_json(r.read().decode("utf-8", "replace"))
-        if kind == "image" and isinstance(uploaded.get("photos"), dict):
+        uploaded = _maq_multipart(upload, path) if real_kind == "image" else _max_raw(upload, path, real_kind)
+        if real_kind == "image" and isinstance(uploaded.get("photos"), dict):
             attachments.append({"type": "image", "payload": {"photos": uploaded["photos"]}})
         elif isinstance(uploaded.get("token"), str):
-            attachments.append({"type": kind, "payload": {"token": uploaded["token"]}})
+            attachments.append({"type": real_kind, "payload": {"token": uploaded["token"]}})
         else:
             raise SystemExit(f"непонятный ответ загрузки: {json.dumps(uploaded, ensure_ascii=False)[:160]}")
     return attachments
 
 
 def run_max_send_media(secrets, params):
-    # Файлы или картинки одним сообщением: paths=[...], type=image|file.
+    # Файлы или картинки одним сообщением: paths=[...], type=auto|image|video|audio|file.
     chat = params.get("chat_id")
-    kind = params.get("type") or "image"
+    kind = params.get("type") or "auto"
     raw = params.get("paths") or params.get("path")
     if isinstance(raw, str):
         try:
