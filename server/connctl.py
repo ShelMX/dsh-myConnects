@@ -158,8 +158,15 @@ def resolve(cur, ref: str) -> dict:
 
 
 def secrets_of(cur, connection: str) -> dict[str, str]:
+    """Секреты коннекта плюс его настройки: чат по умолчанию нужен расписанию."""
     cur.execute("select name, cipher from conn.secrets where connection = %s", (connection,))
-    return {name: decrypt(blob) for name, blob in cur.fetchall()}
+    out = {name: decrypt(blob) for name, blob in cur.fetchall()}
+    cur.execute("select settings from conn.connections where id = %s", (connection,))
+    row = cur.fetchone()
+    settings = (row[0] if row and row[0] else {}) or {}
+    if settings.get("default_chat_id"):
+        out["DEFAULT_CHAT_ID"] = str(settings["default_chat_id"])
+    return out
 
 
 # ------------------------------------------------------------------ проверки
@@ -948,8 +955,12 @@ def run_max_get_members(secrets, params):
 
 def run_max_send_message(secrets, params):
     chat, text = params.get("chat_id"), params.get("text")
-    if not (chat and text):
-        raise SystemExit("нужны параметры chat_id и text")
+    if not text:
+        raise SystemExit("нужен параметр text")
+    if not chat:
+        chat = secrets.get("DEFAULT_CHAT_ID")
+    if not chat:
+        raise SystemExit("нужен chat_id: в коннекте нет settings.default_chat_id")
     body = {"text": text}
     if params.get("format"):
         body["format"] = params["format"]

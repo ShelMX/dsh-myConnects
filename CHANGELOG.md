@@ -6,6 +6,11 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `send_message` without `chat_id` uses `settings.default_chat_id` of the connection —
+  that is how a schedule sends a message to the owner without repeating the chat id.
+- `secrets_of` merges connection settings into the executor context (never into the journal).
+
+### Added
 - **MAX Bot API — full surface (21 operations).** `get_me`, `get_updates`, `get_messages`,
   `get_message`, `get_chat`, `get_chat_members`, `get_chat_admins`, `get_subscriptions`,
   `send_message` (format/reply_to/notify), `send_media` (image/file/sticker/audio via
