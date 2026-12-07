@@ -5,6 +5,19 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **MAX Bot API — full surface (21 operations).** `get_me`, `get_updates`, `get_messages`,
+  `get_message`, `get_chat`, `get_chat_members`, `get_chat_admins`, `get_subscriptions`,
+  `send_message` (format/reply_to/notify), `send_media` (image/file/sticker/audio via
+  `POST /uploads` + `POST /messages`), `edit_message`, `send_action`, `answer_callback`,
+  `set_commands`, `pin_message`, `subscribe`, plus irreversible `delete_message`,
+  `unsubscribe`, `remove_member`, `leave_chat` and `get_video`.
+- TLS: `platform-api2.max.ru` verified against the Russian Trusted Root CA
+  (`/home/user/conn/russian_trusted_root_ca.pem`), with `platform-api.max.ru` as fallback.
+- `conn.allowlist` — the bot answers only to user ids the owner added; the bridge checks it.
+- `connctl.py list|show|ops --json` — machine-readable output so an agent on the station
+  can discover capabilities itself.
+
 ### Fixed
 - Dead documentation links replaced with verified ones (curl -L, 2026-12-07):
   ``yandex.ru/dev/calendar``, ``dev/imap``, ``dev/xml`` → the pages that exist
