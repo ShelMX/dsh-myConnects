@@ -16,5 +16,7 @@ jobs:
         run: python3 -m py_compile server/connctl.py server/conn_api.py
       - name: Panel syntax
         run: node --check panel/connectors-panel/client.js
+      - name: Host route tests
+        run: node --test tests/
       - name: Plugin manifest
         run: python3 -c "import json;json.load(open('panel/connectors-panel/package.json'))"

@@ -53,6 +53,8 @@ export function pathAllowed(rest) {
   if (typeof rest !== 'string' || !rest.startsWith('/')) return false
   if (rest.includes('..') || rest.includes('//')) return false
   if (rest === '/health' || rest === '/providers' || rest === '/check-all' || rest === '/connections') return true
+  // Операции: без параметра — весь справочник, с параметром — один провайдер.
+  if (rest === '/operations' || /^\/operations\?provider=[a-z][a-z0-9-]{1,30}$/.test(rest)) return true
   if (/^\/providers\/[a-z][a-z0-9-]{1,30}$/.test(rest)) return true
   return /^\/connections\/[0-9a-f-]{36}(\/(secret|secrets|check|scope|transport|edit|touch))?$/.test(rest)
 }
