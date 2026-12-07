@@ -5,6 +5,14 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Dead documentation links replaced with verified ones (curl -L, 2026-12-07):
+  ``yandex.ru/dev/calendar``, ``dev/imap``, ``dev/xml`` → the pages that exist
+  (support/calendar, support/mail, cloud search-api). ``travelpayouts`` article → section root.
+- Providers may now be marked ``available: false``: the catalog keeps them for reference
+  and the panel shows «недоступно» instead of pretending the integration works
+  (Яндекс Путешествия).
+
 ### Added
 - `connctl.py report` — матрица обкатки: сколько операций объявлено у каждого
   провайдера (read/write/irreversible), сколько вызовов уже прошло и с каким

@@ -54,7 +54,7 @@ def providers(cur) -> list[dict]:
     cur.execute(
         "select code, title, category, transport, secret_fields, check_kind, notes, "
         "docs_url, support_url, support_note, "
-        "is_custom, coalesce(check_url,''), coalesce(check_header,''), coalesce(ops_note,'') "
+        "is_custom, coalesce(check_url,''), coalesce(check_header,''), coalesce(ops_note,''), available "
         "from conn.providers order by is_custom, category, code"
     )
     return [
@@ -62,8 +62,8 @@ def providers(cur) -> list[dict]:
          "fields": fields or [], "check": check_kind, "notes": notes,
          "docsUrl": docs_url or "", "supportUrl": support_url or "", "supportNote": support_note or "",
          "custom": custom, "checkUrl": check_url, "checkHeader": check_header,
-         "opsNote": ops_note}
-        for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header, ops_note
+         "opsNote": ops_note, "available": available}
+        for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header, ops_note, available
         in cur.fetchall()
     ]
 
