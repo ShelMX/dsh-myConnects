@@ -1003,6 +1003,10 @@ def run_max_edit_message(secrets, params):
     body = {"text": str(params["text"])}
     if params.get("format"):
         body["format"] = str(params["format"])
+    # Пустой список снимает инлайн-клавиатуру: кнопки остаются только у сообщения очереди.
+    if params.get("attachments") is not None:
+        raw = params["attachments"]
+        body["attachments"] = raw if isinstance(raw, list) else json.loads(str(raw) or "[]")
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PUT", "/messages",
                                 {"message_id": str(params["message_id"])}, body)
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
