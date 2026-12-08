@@ -231,3 +231,21 @@ def test_install_systemd_renders_and_checks_before_restart():
     assert block.index("render ") < block.index("systemctl --user enable")
     assert "cp -p \"$UNIT\"" in block
     assert "dsh-conn.service.new" in block
+
+
+# ------------------------------------------------- D5: откат и повторная установка
+
+def test_install_rollback_restores_previous_app(tmp_path):
+    prefix = tmp_path / "conn"
+    (prefix / "app-v1").mkdir(parents=True)
+    (prefix / "app-v2").mkdir()
+    (prefix / "app").symlink_to(prefix / "app-v2")
+    (prefix / "app.prev").symlink_to(prefix / "app-v1")
+    result = _run(INSTALL, ["--prefix", str(prefix), "--rollback"], _env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert (prefix / "app").resolve() == (prefix / "app-v1").resolve()
+
+
+def test_install_reads_prev_app_before_deleting_old_app():
+    text = INSTALL.read_text(encoding="utf-8")
+    assert text.index('PREV_APP="$(readlink') < text.index('rm -rf "$OLD_APP"')

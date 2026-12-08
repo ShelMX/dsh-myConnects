@@ -22,6 +22,7 @@ OS="$(uname -s)"
 PREFIX="${CONN_HOME:-$HOME/.dsh/conn}"
 PROFILE=""
 DRY_RUN=0
+ROLLBACK=0
 PYTHON="${PYTHON:-python3}"
 
 usage() {
@@ -31,6 +32,7 @@ usage: scripts/install.sh [--dry-run] [--prefix DIR] [--profile NAME]
   --dry-run   показать шаги и пути, ничего не менять
   --prefix    каталог установки (по умолчанию \$CONN_HOME или ~/.dsh/conn)
   --profile   профиль DSH для панели (Darwin: desktop, Linux: web)
+  --rollback  вернуть симлинк app на предыдущую установку (app.prev)
 EOF
 }
 
@@ -54,6 +56,7 @@ while (($#)); do
       shift
       ;;
     --profile=*) PROFILE="${1#*=}" ;;
+    --rollback) ROLLBACK=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; echo "FAIL неизвестный флаг: $1" >&2; exit 2 ;;
   esac
@@ -66,6 +69,20 @@ PREFIX="${PREFIX%/}"
 [[ -n "$PREFIX" && "$PREFIX" != "/" ]] || fail "нельзя ставить в корень: $PREFIX"
 if [[ -z "$PROFILE" ]]; then
   if [[ "$OS" == "Darwin" ]]; then PROFILE=desktop; else PROFILE=web; fi
+fi
+
+if ((ROLLBACK)); then
+  if [[ -L "$PREFIX/app.prev" ]]; then
+    target="$(readlink "$PREFIX/app.prev")"
+  elif [[ -f "$PREFIX/app.prev" ]]; then
+    target="$(cat "$PREFIX/app.prev")"
+  else
+    fail "нет $PREFIX/app.prev — откатывать некуда"
+  fi
+  [[ -d "$target" ]] || fail "app.prev указывает на отсутствующий $target"
+  ln -sfn "$target" "$PREFIX/app" || fail "не удалось вернуть симлинк $PREFIX/app"
+  echo "rollback: $PREFIX/app -> $target (службу перезапустите вручную)"
+  exit 0
 fi
 
 command -v "$PYTHON" >/dev/null 2>&1 || fail "нет $PYTHON — нужен Python 3.12+"
@@ -328,6 +345,9 @@ if ! err="$(CONN_HOME="$PREFIX" "$PY_PREFIX" "$TMP_APP/server/connctl.py" init 2
 fi
 printf '%s\n' "$err"
 
+PREV_APP=""
+[[ -L "$PREFIX/app" ]] && PREV_APP="$(readlink "$PREFIX/app")"
+
 OLD_APP=""
 if [[ -e "$APP_DIR" || -L "$APP_DIR" ]]; then
   OLD_APP="$APP_DIR.old.$$"
@@ -340,9 +360,8 @@ fi
 TMP_APP=""
 [[ -n "$OLD_APP" ]] && rm -rf "$OLD_APP"
 
-PREV_APP=""
-[[ -L "$PREFIX/app" ]] && PREV_APP="$(readlink "$PREFIX/app")"
 ln -sfn "$APP_DIR" "$PREFIX/app" || fail "не удалось обновить симлинк $PREFIX/app"
+[[ -n "$PREV_APP" ]] && ln -sfn "$PREV_APP" "$PREFIX/app.prev"
 
 rollback_app() {
   if [[ -n "${PREV_APP:-}" ]]; then
