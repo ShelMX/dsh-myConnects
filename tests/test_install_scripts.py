@@ -363,3 +363,11 @@ def test_uninstall_normalizes_nonexistent_path_with_dotdot(tmp_path):
         _env(tmp_path),
     )
     assert result.returncode != 0, result.stdout
+
+
+def test_launchd_waits_for_bootout_before_bootstrap():
+    text = INSTALL.read_text(encoding="utf-8")
+    block = text[text.index("install_launchd() {"):]
+    block = block[:block.index("\n}\n")]
+    assert "wait_bootout" in block
+    assert block.index("wait_bootout \"$API_LABEL\"") < block.index("launchctl bootstrap")

@@ -395,6 +395,16 @@ render() {
 
 UID_NUM="$(id -u)"
 
+wait_bootout() {
+  local label="$1"
+  local _
+  for _ in {1..40}; do
+    launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1 || return 0
+    sleep 0.25
+  done
+  return 0
+}
+
 install_launchd() {
   mkdir -p "$PLIST_DIR" || fail "не удалось создать $PLIST_DIR"
   render "$APP_DIR/server/launchd/ru.local.dsh-conn-api.plist.in" "$API_PLIST"
@@ -406,6 +416,9 @@ install_launchd() {
 
   launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
   launchctl bootout "gui/$UID_NUM/$MCP_LABEL" >/dev/null 2>&1 || true
+  # bootout асинхронный: bootstrap того же label сразу после него — гонка.
+  wait_bootout "$API_LABEL"
+  wait_bootout "$MCP_LABEL"
 
   if ! err="$(launchctl bootstrap "gui/$UID_NUM" "$API_PLIST" 2>&1)"; then
     rollback_app

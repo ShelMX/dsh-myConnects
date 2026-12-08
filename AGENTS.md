@@ -61,7 +61,8 @@ Expected: `health ok`, provider count printed (the catalogue is filled by
 
 1. `git pull --ff-only`
 2. `python3 server/connctl.py migrate` (applies the SQL the release names)
-3. `systemctl --user restart dsh-conn`
+3. restart: `systemctl --user restart dsh-conn` (Linux) or
+   `launchctl kickstart -k gui/$(id -u)/ru.local.dsh-conn-api` (macOS)
 4. `./scripts/verify.sh`
 5. Roll back with `git checkout <previous tag>` and the same two commands.
 

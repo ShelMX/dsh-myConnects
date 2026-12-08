@@ -55,7 +55,7 @@ on the owner's server; the agent asks for a capability, never for a key.
 ```bash
 git clone https://github.com/ShelMX/dsh-myConnects.git
 cd dsh-myConnects
-./scripts/install.sh            # venv, deps, systemd unit, panel link
+./scripts/install.sh            # venv, deps, unit/LaunchAgent, panel link
 ./scripts/verify.sh             # health, providers, one real check
 ```
 
