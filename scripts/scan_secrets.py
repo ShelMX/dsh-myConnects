@@ -39,7 +39,10 @@ CONTENT_RULES = [
 NAME_RULES = [
     # `.env.example` — шаблон с пустыми значениями: он и должен лежать в репозитории.
     (re.compile(r"(^|/)\.env(?!\.example)(\.|$)"), "файл окружения с секретами"),
-    (re.compile(r"\.(pem|key|p12|pfx)$"), "ключ или сертификат"),
+    # Публичный корневой сертификат нужен в репозитории (MAX подписан корнем
+    # Минцифры); приватных ключей это не касается — они ловятся CONTENT_RULES.
+    (re.compile(r"\.(key|p12|pfx)$"), "ключ или сертификат"),
+    (re.compile(r"\.pem$"), "сертификат (разрешён только server/certs/*.pem)"),
     (re.compile(r"(^|/)id_(rsa|ed25519|ecdsa)$"), "приватный SSH-ключ"),
     (re.compile(r"(^|/)\.dsh/\.credentials\.yaml$"), "хранилище кредов DSH"),
     (re.compile(r"(^|/)api-token$"), "локальный API-токен"),
@@ -49,6 +52,13 @@ NAME_RULES = [
 DUMP_RULES = [(re.compile(r"\.(dump|sql|tar|tgz|zip)$"), 8_000_000)]
 
 ALLOW_MARK = "secret-scan: ignore"
+
+# Публичные сертификаты, которые обязаны лежать в репозитории.
+PUBLIC_CERT_DIRS = ("server/certs/",)
+
+
+def is_public_cert(rel: str) -> bool:
+    return rel.endswith(".pem") and any(part in rel for part in PUBLIC_CERT_DIRS)
 
 
 def scan_file(path: Path) -> list[str]:
@@ -81,7 +91,7 @@ def scan_tree(root: Path) -> list[str]:
             continue
         rel = path.relative_to(root).as_posix()
         for pattern, why in NAME_RULES:
-            if pattern.search(rel):
+            if pattern.search(rel) and not is_public_cert(rel):
                 problems.append(f"{rel}: {why}")
         problems.extend(scan_file(path))
     return problems

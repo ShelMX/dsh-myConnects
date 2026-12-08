@@ -3,6 +3,22 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.3] — 2026-12-08
+
+Номер: patch — проверка MAX на маке падала на сертификате, хотя сеть и ключ были в порядке.
+
+### Added
+- `server/certs/russian-trusted-root.pem` — корень Минцифры (CA:TRUE): `platform-api2.max.ru`,
+  Яндекс и ВК подписаны им, в хранилище macOS его нет.
+- `install.sh` шаг `install_ca_bundle`: собирает `$PREFIX/ca-bundle.pem` из системного бандла
+  (`/etc/ssl/cert.pem` или `ca-certificates.crt`) и сертификатов репозитория и записывает
+  `caBundle` в `conn.json`, если ключа ещё нет. Тесты `tests/test_ca_bundle.py`.
+
+### Fixed
+- Проверка провайдера на маке отдавала `сеть: curl: (60) SSL certificate problem: unable to
+  get local issuer certificate`. После сборки бандла тот же запрос доходит до API и честно
+  отвечает `HTTP 200` (настоящий токен) или `HTTP 401` (неверный).
+
 ## [0.10.2] — 2026-12-08
 
 Номер: patch — прогон объявлялся проваленным, хотя linux-задание было зелёным;

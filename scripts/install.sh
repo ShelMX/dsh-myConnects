@@ -537,6 +537,40 @@ install_systemd() {
   if [[ -n "$UNIT_BACKUP" ]]; then rm -f "$UNIT_BACKUP"; fi
 }
 
+# ------------------------------------------------------------ корневые сертификаты
+# MAX, Яндекс и ВК подписаны корнем Минцифры, которого нет в хранилище macOS:
+# проверка токена падала «curl: (60) unable to get local issuer certificate» и
+# выглядела как сеть, а не как ключ. Собираем бандл: системный + сертификаты репозитория.
+install_ca_bundle() {
+  local out="$PREFIX/ca-bundle.pem" system_bundle cert
+  case "$OS" in
+    Darwin) system_bundle="/etc/ssl/cert.pem" ;;
+    *)      system_bundle="/etc/ssl/certs/ca-certificates.crt" ;;
+  esac
+  {
+    [[ -f "$system_bundle" ]] && cat "$system_bundle"
+    echo
+    echo "# Сертификаты коннектора (репозиторий: server/certs)"
+    for cert in "$APP_DIR"/certs/*.pem; do
+      [[ -f "$cert" ]] && cat "$cert" && echo
+    done
+  } > "$out"
+  chmod 0644 "$out"
+  python3 - "$out" <<'PYSET' 2>/dev/null || true
+import json, pathlib, sys
+target = pathlib.Path(sys.argv[1])
+cfg = target.parent / "conn.json"
+try:
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+if "caBundle" not in data:
+    data["caBundle"] = str(target)
+    cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PYSET
+  echo "ca: $out ($(grep -c 'BEGIN CERTIFICATE' "$out") сертификатов)"
+}
+
 install_panel() {
   local panel="$APP_DIR/panel/connectors-panel" cli version
   if ! cli="$(command -v dsh 2>/dev/null)"; then
@@ -562,6 +596,7 @@ else
   install_systemd
 fi
 
+install_ca_bundle
 install_panel
 
 if [[ -x "$SOURCE/scripts/verify.sh" ]]; then
