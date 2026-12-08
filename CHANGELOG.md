@@ -3,6 +3,31 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] — 2026-12-08
+
+Номер: minor — появилась единая точка исполнения операции по HTTP и MCP-инструменты
+перестали совпадать с тем, что обещал README.
+
+### Added
+- **`POST /invoke`** — одна точка исполнения операции для канала (бот, MCP, расписание):
+  `connection`, `op`, `params`, `origin`, `approval`; результат отдаётся как есть,
+  вызов попадает в журнал. Раньше каналу приходилось ходить в API сервиса напрямую.
+- **`max.delete_message`** в MCP — удаление сообщения (своё или человека, если боту разрешено).
+- **`CONN_MCP_HIDE`** — список инструментов, которые MCP не объявляет и не исполняет;
+  по умолчанию скрыты `max.send_message`, `max.send_media`, `max.get_updates`, чтобы
+  агент не отправлял и не забирал апдейты в обход бота.
+- `capabilities` в ответе `GET /providers` — что провайдер умеет, отдельным полем.
+
+### Changed
+- Схемы MCP-инструментов `max.send_message` / `max.edit_message` принимают `format`,
+  `attachments`, `reply_to` — без них нельзя ни убрать клавиатуру, ни выбрать разметку.
+- README: MCP описан как он есть (порт `8090`, инструменты `max.*`), а не как планировался
+  (`8011`, `conn_list/conn_call/…`).
+
+### Fixed
+- `send_action` отправляет коды, которые понимает MAX (`typingon`, `typingoff`,
+  `upload_photo`), а не `typing_on`: раньше индикатор «печатает» не появлялся.
+
 ## [Unreleased]
 
 ### Added

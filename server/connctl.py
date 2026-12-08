@@ -1191,10 +1191,13 @@ def run_max_send_media(secrets, params):
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
+ACTION_CODES = {"typing_on": "typingon", "typing_off": "typingoff", "uploading_photo": "upload_photo"}
+
+
 def run_max_send_action(secrets, params):
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST",
-                                f"/chats/{int(params['chat_id'])}/actions",
-                                {"action": params.get("action") or "typing_on"})
+                                f"/chats/{int(params['chat_id'])}/actions", None,
+                                {"action": ACTION_CODES.get(params.get("action") or "typing_on", "typingon")})
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 

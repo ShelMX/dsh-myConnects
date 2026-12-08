@@ -18,6 +18,8 @@ import connctl  # noqa: E402
 PORT = int(os.environ.get("CONN_MCP_PORT", "8090"))
 PROTOCOL = "2025-06-18"
 
+HIDE = {x.strip() for x in __import__("os").environ.get("CONN_MCP_HIDE", "max.send_message,max.send_media,max.get_updates").split(",") if x.strip()}
+VISIBLE_TOOLS = []
 TOOLS = [
     {
         "name": "connections.list",
@@ -72,7 +74,14 @@ TOOLS = [
         "description": "Отправить сообщение в чат MAX.",
         "inputSchema": {
             "type": "object",
-            "properties": {"connection": {"type": "string"}, "chat_id": {"type": "string"}, "text": {"type": "string"}},
+            "properties": {
+                "connection": {"type": "string"},
+                "chat_id": {"type": "string"},
+                "text": {"type": "string"},
+                "format": {"type": "string"},
+                "attachments": {"type": "string"},
+                "reply_to": {"type": "string"},
+            },
             "required": ["connection", "chat_id", "text"],
         },
     },
@@ -81,7 +90,13 @@ TOOLS = [
         "description": "Переписать текст своего сообщения в MAX.",
         "inputSchema": {
             "type": "object",
-            "properties": {"connection": {"type": "string"}, "message_id": {"type": "string"}, "text": {"type": "string"}},
+            "properties": {
+                "connection": {"type": "string"},
+                "message_id": {"type": "string"},
+                "text": {"type": "string"},
+                "format": {"type": "string"},
+                "attachments": {"type": "string"},
+            },
             "required": ["connection", "message_id", "text"],
         },
     },
@@ -101,6 +116,15 @@ TOOLS = [
         },
     },
     {
+        "name": "max.delete_message",
+        "description": "Удалить сообщение в MAX (своё или человека, если боту разрешено).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"connection": {"type": "string"}, "chat_id": {"type": "string"}, "message_id": {"type": "string"}},
+            "required": ["connection", "message_id"],
+        },
+    },
+    {
         "name": "max.get_updates",
         "description": "Забрать новые события MAX: сообщения, нажатия кнопок.",
         "inputSchema": {
@@ -116,6 +140,7 @@ EXECUTOR = {
     "max.edit_message": "edit_message",
     "max.send_media": "send_media",
     "max.get_updates": "get_updates",
+    "max.delete_message": "delete_message",
 }
 
 
@@ -187,10 +212,12 @@ class Handler(BaseHTTPRequestHandler):
         if method in ("notifications/initialized", "initialized"):
             return self._send(202, {})
         if method == "tools/list":
-            return self._send(200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}})
+            return self._send(200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": [t for t in TOOLS if t["name"] not in HIDE]}})
         if method == "tools/call":
             name = str(params.get("name"))
             args = params.get("arguments") or {}
+            if name in HIDE:
+                return self._send(200, {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"операция {name} скрыта для MCP (CONN_MCP_HIDE)"}})
             if name not in {tool["name"] for tool in TOOLS}:
                 return self._send(200, {"jsonrpc": "2.0", "id": rid,
                                         "error": {"code": -32602, "message": f"unknown tool {name}"}})

@@ -36,15 +36,18 @@ on the owner's server; the agent asks for a capability, never for a key.
   for help) and `support_note` (how to ask, in words). The panel shows both links
   in the catalog and above the fields of a connection, so nobody has to guess
   which page describes a token or where to complain when it stops working.
-- **MCP endpoint** — localhost only, one bearer per client, tools `conn_list`,
-  `conn_describe`, `conn_call`, `conn_approve`, `conn_job_status`, `conn_cancel`.
+- **MCP endpoint** — `127.0.0.1:8090/mcp`, потоковый JSON-RPC (`initialize`, `tools/list`,
+  `tools/call`); инструменты — операции MAX (`max.send_message`, `max.edit_message`,
+  `max.send_media`, `max.delete_message`, `max.get_updates`). Что скрыть от клиента,
+  задаётся `CONN_MCP_HIDE`; по умолчанию скрыты отправка, вложения и апдейты.
+- **`POST /invoke`** — та же операция по HTTP для канала, которому MCP не нужен.
 
 ## Requirements
 
 - Linux server with Docker (the database lives in [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase)).
 - Python 3.12 with `cryptography` and `psycopg[binary]`.
 - DSH 0.2.2-rc.5 or newer for the panel.
-- One free localhost port: `8010` (API), `8011` (MCP).
+- Two localhost ports: `8010` (HTTP API and panel) and `8090` (MCP).
 
 ## Quick start
 

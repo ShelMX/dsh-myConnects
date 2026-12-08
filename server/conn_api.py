@@ -54,7 +54,7 @@ def providers(cur) -> list[dict]:
     cur.execute(
         "select code, title, category, transport, secret_fields, check_kind, notes, "
         "docs_url, support_url, support_note, "
-        "is_custom, coalesce(check_url,''), coalesce(check_header,''), coalesce(ops_note,''), available "
+        "is_custom, coalesce(check_url,''), coalesce(check_header,''), coalesce(ops_note,''), available, coalesce(capabilities, '{}'::jsonb) "
         "from conn.providers order by is_custom, category, code"
     )
     return [
@@ -62,8 +62,8 @@ def providers(cur) -> list[dict]:
          "fields": fields or [], "check": check_kind, "notes": notes,
          "docsUrl": docs_url or "", "supportUrl": support_url or "", "supportNote": support_note or "",
          "custom": custom, "checkUrl": check_url, "checkHeader": check_header,
-         "opsNote": ops_note, "available": available}
-        for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header, ops_note, available
+         "opsNote": ops_note, "available": available, "capabilities": caps}
+        for code, title, category, transport, fields, check_kind, notes, docs_url, support_url, support_note, custom, check_url, check_header, ops_note, available, caps
         in cur.fetchall()
     ]
 
@@ -176,6 +176,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with conn.cursor() as cur:
                 data = self.body()
+
+                if parts[:2] == ["", "invoke"]:
+                    body = data if isinstance(data, dict) else {}
+                    connection = str(body.get("connection", "")).strip()
+                    op = str(body.get("op", "")).strip()
+                    if not (connection and op):
+                        return self.send(400, {"error": "нужны connection и op"})
+                    params = body.get("params") or {}
+                    if not isinstance(params, dict):
+                        return self.send(400, {"error": "params должен быть объектом"})
+                    result = connctl.invoke_op(cur, connection, op, params,
+                                              str(body.get("origin") or "max"), body.get("approval"))
+                    return self.send(200, result)
 
                 if parts[:2] == ["", "check-all"]:
                     cur.execute("select id::text from conn.connections order by created_at")
