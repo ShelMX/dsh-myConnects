@@ -1433,6 +1433,74 @@ def cmd_push(cur, args) -> int:
     return 0 if ok else 1
 
 
+def cmd_release(cur, args) -> int:
+    """Создать (или обновить) релиз на GitHub, не показывая токен агенту.
+
+    Токен берётся из реестра на один HTTP-вызов. Повторный запуск с тем же тегом
+    обновляет описание, а не падает: релиз — это обещание, его правят, а не плодят.
+    """
+    conn = resolve(cur, args.connection)
+    if conn["provider"] != "github":
+        raise SystemExit(f"коннект {conn['label']} — провайдер {conn['provider']}, а нужен github")
+    repo = (args.repo or "").strip()
+    if not repo:
+        remote = subprocess.run(["git", "-C", str(Path(args.dir).expanduser()), "remote", "get-url", "origin"],
+                                capture_output=True, text=True).stdout.strip()
+        m = re.search(r"github\.com[:/]+([^/]+)/([^/\s]+?)(?:\.git)?$", remote or "")
+        if not m:
+            raise SystemExit("нужен --repo owner/name: origin не по GitHub-адресу")
+        repo = f"{m.group(1)}/{m.group(2)}"
+    token = secrets_of(cur, conn["id"]).get("TOKEN", "")
+    if not token:
+        raise SystemExit("в коннекте нет секрета TOKEN")
+    body = args.notes or ""
+    if args.notes_file:
+        body = Path(args.notes_file).expanduser().read_text(encoding="utf-8")
+    payload = {"tag_name": args.tag, "name": args.name or args.tag, "body": body,
+               "draft": False, "prerelease": False}
+
+    def call(method: str, url: str, data: dict | None):
+        raw = json.dumps(data).encode() if data is not None else None
+        req = urllib.request.Request(url, data=raw, method=method, headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "dsh-connections",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.status, json.loads(resp.read().decode() or "{}")
+        except urllib.error.HTTPError as error:
+            text = error.read().decode(errors="replace")
+            try:
+                return error.code, json.loads(text)
+            except ValueError:
+                return error.code, {"message": text[:300]}
+
+    started = time.monotonic()
+    status, data = call("POST", f"https://api.github.com/repos/{repo}/releases", payload)
+    if status == 422 and "already_exists" in json.dumps(data):
+        status_get, existing = call("GET", f"https://api.github.com/repos/{repo}/releases/tags/{args.tag}", None)
+        if status_get == 200 and existing.get("id"):
+            status, data = call("PATCH", f"https://api.github.com/repos/{repo}/releases/{existing['id']}", payload)
+    ms = int((time.monotonic() - started) * 1000)
+    ok = status in (200, 201)
+    cur.execute(
+        "insert into conn.calls (connection_id, provider_code, op_id, side, status, code, origin, actor, ms) "
+        "values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (conn["id"], "github", "release", "write", "ok" if ok else "error",
+         None if ok else str(status), "cli", os.environ.get("USER", "?"), ms),
+    )
+    audit(cur, "release", conn["id"], {"ok": ok, "tag": args.tag, "repo": repo})
+    cur.connection.commit()
+    if ok:
+        print(f"OK   {repo} {args.tag} -> {data.get('html_url','')}  {ms} ms")
+        return 0
+    print(f"FAIL {status} {json.dumps(data, ensure_ascii=False)[:300]}  {ms} ms")
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1491,6 +1559,16 @@ def main() -> int:
     p.add_argument("--repo", help="owner/name, если origin не по GitHub-адресу")
     p.add_argument("--branch", help="ветка (по умолчанию текущая)")
     p.set_defaults(fn=cmd_push)
+
+    p = sub.add_parser("release", help="создать или обновить релиз GitHub через коннект")
+    p.add_argument("--connection", default="git", help="метка или id коннекта github")
+    p.add_argument("--tag", required=True, help="тег, который уже отправлен в GitHub")
+    p.add_argument("--name", help="заголовок релиза (по умолчанию = тег)")
+    p.add_argument("--notes", help="текст описания")
+    p.add_argument("--notes-file", help="файл с описанием (перекрывает --notes)")
+    p.add_argument("--repo", help="owner/name")
+    p.add_argument("--dir", default=".", help="репозиторий, из которого взять origin")
+    p.set_defaults(fn=cmd_release)
 
     p = sub.add_parser("invoke", help="выполнить объявленную операцию")
     p.add_argument("connection")
