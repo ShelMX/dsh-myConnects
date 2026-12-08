@@ -84,6 +84,22 @@ case "$HOME_REAL" in
     ;;
 esac
 [[ "$PREFIX" != "/" ]] || fail "нельзя удалять корень: $PREFIX"
+
+# N1: `--purge` — только данные, созданные установщиком. `~/.dsh` — чужой
+# каталог (профили, креды), даже если он лежит рядом с CONN_HOME.
+if ((PURGE)); then
+  CONN_HOME_REAL="$(normalize_path "${CONN_HOME:-$HOME/.dsh/conn}")"
+  [[ "$CONN_HOME_REAL" == /* && "$CONN_HOME_REAL" != "/" ]] \
+    || fail "отказ: CONN_HOME должен быть абсолютным каталогом: $CONN_HOME_REAL"
+  case "$PREFIX" in
+    "$CONN_HOME_REAL"|"$CONN_HOME_REAL"/*) ;;
+    *)
+      fail "отказ: --purge разрешён только для $CONN_HOME_REAL или внутри него, а не $PREFIX"
+      ;;
+  esac
+  [[ -f "$CONN_HOME_REAL/.installed-by-dsh-conn" ]] \
+    || fail "отказ: $CONN_HOME_REAL не помечен как установка dsh-conn; --purge не удаляет чужие данные"
+fi
 if [[ -z "$PROFILE" ]]; then
   if [[ "$OS" == "Darwin" ]]; then PROFILE=desktop; else PROFILE=web; fi
 fi

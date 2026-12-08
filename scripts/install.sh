@@ -259,6 +259,14 @@ if [[ ! -d "$PREFIX" ]]; then
   chmod 700 "$PREFIX" 2>/dev/null || true
 fi
 
+# N1: маркер владельца. uninstall --purge удаляет только каталог с этим
+# файлом — `$PREFIX/..` (= `~/.dsh`) и чужие пути получают отказ.
+MARKER="$PREFIX/.installed-by-dsh-conn"
+if [[ ! -f "$MARKER" ]]; then
+  printf 'dsh-conn installer\n' > "$MARKER" 2>/dev/null || fail "не удалось записать маркер $MARKER"
+  chmod 600 "$MARKER"
+fi
+
 # D1/D3: сервис получает DSN из файла 0600, а не из plist/юнита. Если нового
 # источника нет, существующий conn.env не трогаем — это путь обновления станции.
 write_conn_env() {

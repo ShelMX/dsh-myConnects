@@ -275,13 +275,84 @@ def test_uninstall_refuses_ancestor_of_home(tmp_path):
 
 def test_uninstall_accepts_prefix_inside_home(tmp_path):
     home = tmp_path / "home"
-    home.mkdir()
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    (conn / ".installed-by-dsh-conn").write_text("dsh-conn\n", encoding="utf-8")
     result = _run(
         UNINSTALL,
-        ["--dry-run", "--purge", "--prefix", str(home / ".dsh" / "conn")],
-        _env(tmp_path),
+        ["--dry-run", "--purge", "--prefix", str(conn)],
+        _env(home),
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_uninstall_refuses_purge_of_dsh_dir(tmp_path):
+    """N1: `$CONN_HOME/..` — чужой `~/.dsh`, а не установка коннектора."""
+    home = tmp_path / "home"
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    (conn / ".installed-by-dsh-conn").write_text("dsh-conn\n", encoding="utf-8")
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", str(conn / "..")],
+        _env(home),
+    )
+    assert result.returncode != 0
+    assert "разрешён только" in result.stderr
+
+
+def test_uninstall_refuses_purge_without_installer_marker(tmp_path):
+    home = tmp_path / "home"
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", str(conn)],
+        _env(home),
+    )
+    assert result.returncode != 0
+    assert "не помечен" in result.stderr
+
+
+def test_uninstall_purge_removes_only_conn_home(tmp_path):
+    """N1: маркер есть — удаляется ровно CONN_HOME, соседний ~/.dsh цел."""
+    home = tmp_path / "home"
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    (conn / ".installed-by-dsh-conn").write_text("dsh-conn\n", encoding="utf-8")
+    (conn / "master.key").write_text("k", encoding="utf-8")
+    profiles = home / ".dsh" / "profiles"
+    profiles.mkdir()
+    (profiles / "keep").write_text("x", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("launchctl", "dsh"):
+        tool = bin_dir / name
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
+    result = _run(
+        UNINSTALL,
+        ["--purge", "--prefix", str(conn)],
+        _env(home, PATH=f"{bin_dir}:{os.environ['PATH']}"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert not conn.exists()
+    assert (profiles / "keep").read_text(encoding="utf-8") == "x"
+
+
+def test_uninstall_refuses_purge_of_unrelated_tmp_path(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    unrelated = tmp_path / "x"
+    unrelated.mkdir()
+    (unrelated / ".installed-by-dsh-conn").write_text("x\n", encoding="utf-8")
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", str(unrelated)],
+        _env(home),
+    )
+    assert result.returncode != 0
+    assert "разрешён только" in result.stderr
 
 
 def test_install_chmods_only_directories_it_creates():
