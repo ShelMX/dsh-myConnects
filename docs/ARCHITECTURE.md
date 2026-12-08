@@ -53,7 +53,7 @@ Failures return one object, never an exception with provider text:
     "retryable": false,
     "message_agent": "Google refresh token rejected: invalid_grant",
     "message_user": "Google отклонил токен — нужно выдать новый",
-    "advice": "connctl.py set google:main GOOGLE_REFRESH_TOKEN",
+    "advice": "connctl.py secret google:main GOOGLE_REFRESH_TOKEN --stdin",
     "request_id": "req_01H..."
   }
 }
@@ -72,7 +72,7 @@ cannot be replayed elsewhere.
 
 ## MCP
 
-`127.0.0.1:8011`, one bearer per client, allowlist of tools per client, every call
+`127.0.0.1:8090`, one bearer per client, allowlist of tools per client, every call
 journaled. Tools: `conn_list`, `conn_describe`, `conn_call`, `conn_approve`,
 `conn_job_status`, `conn_cancel`.
 

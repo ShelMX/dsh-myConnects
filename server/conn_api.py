@@ -25,29 +25,24 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 from urllib.parse import parse_qs, urlsplit
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config  # noqa: E402
 import connctl  # noqa: E402
 
 HOST = "127.0.0.1"
-PORT = 8010
-TOKEN_FILE = Path.home() / ".dsh" / "conn" / "api-token"
 MAX_BODY = 65536
 CODE_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 FIELD_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
 
 
 def token() -> str:
-    if not TOKEN_FILE.exists():
-        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_FILE.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-        os.chmod(TOKEN_FILE, 0o600)
-    return TOKEN_FILE.read_text(encoding="utf-8").strip()
+    # Один источник с `init`: токен создаёт connctl, иначе панель и CLI расходятся.
+    return connctl.write_api_token().read_text(encoding="utf-8").strip()
 
 
 def providers(cur) -> list[dict]:
@@ -148,16 +143,40 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------------------------------------------------------------------- verbs
 
+    def store_health(self) -> tuple[bool, str]:
+        """Проверка склада для `/health`: `select 1` на настоящем соединении.
+
+        Без неё `/health` врал бы: процесс жив, а база мертва. Возвращает
+        причину для лога, но в тело ответа она не идёт (там может быть DSN).
+        """
+        try:
+            conn = connctl.db()
+        except (SystemExit, Exception) as exc:  # noqa: BLE001 — причина только для лога
+            return False, str(exc)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("select 1")
+                cur.fetchone()
+        except Exception as exc:  # noqa: BLE001 — сеть/база, а не баг кода
+            return False, str(exc)
+        finally:
+            conn.close()
+        return True, ""
+
     def do_GET(self):
         if not self.allowed():
             return self.send(403, {"error": "нет токена"})
         parts = self.route()
         qs = parse_qs(urlsplit(self.path).query)
+        if parts[:2] == ["", "health"]:
+            ok, reason = self.store_health()
+            if not ok:
+                print(f"conn-api: health store down: {reason}", file=sys.stderr, flush=True)
+                return self.send(503, {"ok": False, "store": "down"})
+            return self.send(200, {"ok": True, "store": "ok"})
         conn = connctl.db()
         try:
             with conn.cursor() as cur:
-                if parts[:2] == ["", "health"]:
-                    return self.send(200, {"ok": True})
                 if parts[:2] == ["", "operations"]:
                     return self.send(200, {"operations": operations(cur, qs.get("provider", [""])[0])})
                 if parts[:2] == ["", "providers"]:
@@ -359,8 +378,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     token()  # создаём при первом старте
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"conn-api: http://{HOST}:{PORT}", flush=True)
+    port = config.api_port()
+    server = ThreadingHTTPServer((HOST, port), Handler)
+    print(f"conn-api: http://{HOST}:{port}", flush=True)
     server.serve_forever()
     return 0
 

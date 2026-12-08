@@ -19,66 +19,138 @@ CONNECTORS_MASTER_KEY) и лежат в базе только шифртекст
 
 from __future__ import annotations
 
-import shlex
-import subprocess
-import urllib.error
-
 import argparse
 import base64
 import imaplib
 import json
-import time
 import os
 import re
 import secrets as pysecrets
+import shlex
 import smtplib
-import ssl
 import socket
+import ssl
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
-import urllib.parse
 import urllib.request
-import sys
 from pathlib import Path
 
-import psycopg2
-import psycopg2.extras
-import yaml
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import config
 
-CREDS = Path.home() / ".dsh" / ".credentials.yaml"
-SUPABASE_ENV = Path("/home/user/supabase-docker/supabase/docker/.env")
-SOCKS = "127.0.0.1:1080"
+# Необязательные зависимости (psycopg2, cryptography, PyYAML) импортируются
+# внутри функций: `connctl --help` и `import connctl` работают на машине без них,
+# а вызов подсказывает одну строку «нужен X» вместо стека.
+
 CURL_TIMEOUT = 12
 SMTP_TIMEOUT = 12
 
 # Российские сервисы (MAX, Яндекс, ВК) подписываются корнем Минцифры, которого нет в
 # системном хранилище Debian. Без него curl падает на проверке цепочки, и проверка
 # токена выглядит как «сеть», а не как «401». Файл собирает deploy.sh: системный
-# бандл + Russian Trusted Root CA.
-CA_BUNDLE = Path(__file__).resolve().parent / "ca-bundle.pem"
+# бандл + Russian Trusted Root CA; путь задаёт `config.ca_bundle()`.
 
 
 # ---------------------------------------------------------------- ключ и шифр
 
+def _aesgcm():
+    """AES-GCM из `cryptography`; без пакета — одна строка, не стек."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ModuleNotFoundError:
+        raise SystemExit("нужен cryptography — установите cryptography (шифрование секретов)")
+    return AESGCM
+
+
 def master_key() -> bytes:
-    """Ключ из refs; при первом запуске создаётся и записывается туда же."""
-    data = yaml.safe_load(CREDS.read_text(encoding="utf-8")) if CREDS.exists() else {}
-    data = data or {}
-    refs = data.setdefault("refs", {})
-    key_b64 = refs.get("CONNECTORS_MASTER_KEY")
+    """Ключ: CONN_MASTER_KEY → master.key → старые refs → новый master.key.
+
+    Старый `~/.dsh/.credentials.yaml` читается, но не переписывается (§4.5): ключ
+    копируется в `$CONN_HOME/master.key`, и дальше источник — только новый файл.
+    """
+    env = os.environ.get("CONN_MASTER_KEY")
+    if env:
+        try:
+            return base64.b64decode(env)
+        except ValueError:
+            raise SystemExit("CONN_MASTER_KEY не base64 — нужен 32-байтный ключ в base64")
+
+    path = config.master_key_file()
+    if path.exists():
+        raw = path.read_text(encoding="utf-8").strip()
+        if raw:
+            try:
+                return base64.b64decode(raw)
+            except ValueError:
+                raise SystemExit(f"сломан ключ {path}: ожидался base64")
+
+    legacy = _legacy_master_key()
+    if legacy is not None:
+        _write_key_file(path, legacy)
+        return legacy
+
+    key = pysecrets.token_bytes(32)
+    _write_key_file(path, key)
+    return key
+
+
+def _legacy_master_key() -> bytes | None:
+    """Старый дом ключа: `~/.dsh/.credentials.yaml:refs.CONNECTORS_MASTER_KEY`."""
+    path = config.legacy_credentials_file()
+    if not path.exists():
+        return None
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        raise SystemExit("нужен PyYAML — установите PyYAML (чтение старого ~/.dsh/.credentials.yaml)")
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    key_b64 = (data.get("refs") or {}).get("CONNECTORS_MASTER_KEY")
     if not key_b64:
-        key_b64 = base64.b64encode(pysecrets.token_bytes(32)).decode()
-        refs["CONNECTORS_MASTER_KEY"] = key_b64
-        CREDS.parent.mkdir(parents=True, exist_ok=True)
-        CREDS.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        os.chmod(CREDS, 0o600)
-    return base64.b64decode(key_b64)
+        return None
+    try:
+        return base64.b64decode(key_b64)
+    except ValueError:
+        raise SystemExit(f"сломан ключ в {path}: refs.CONNECTORS_MASTER_KEY не base64")
+
+
+def _write_key_file(path: Path, key: bytes) -> None:
+    """Пишет ключ ровно с правами 0600 (файл создаётся уже с ними, не после chmod)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(base64.b64encode(key).decode() + "\n")
+    os.chmod(path, 0o600)
+
+
+def write_api_token() -> Path:
+    """Токен панели: создаёт `$CONN_HOME/api-token` (0600), существующий не трогает.
+
+    Один источник и для `init`, и для `conn_api.py`: иначе токен панели и токен,
+    который напечатал `init`, расходятся.
+    """
+    path = config.token_file()
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(pysecrets.token_urlsafe(32))
+    os.chmod(path, 0o600)
+    return path
 
 
 def encrypt(plain: str) -> str:
-    aes = AESGCM(master_key())
+    aes = _aesgcm()(master_key())
     nonce = pysecrets.token_bytes(12)
     ct = aes.encrypt(nonce, plain.encode(), None)
     return "v1:" + base64.b64encode(nonce + ct).decode()
@@ -86,7 +158,7 @@ def encrypt(plain: str) -> str:
 
 def decrypt(blob: str) -> str:
     raw = base64.b64decode(blob.split(":", 1)[1])
-    return AESGCM(master_key()).decrypt(raw[:12], raw[12:], None).decode()
+    return _aesgcm()(master_key()).decrypt(raw[:12], raw[12:], None).decode()
 
 
 def hint_of(value: str) -> str:
@@ -101,14 +173,23 @@ def dsn() -> str:
     if os.environ.get("CONN_DSN"):
         return os.environ["CONN_DSN"]
     password = None
-    if SUPABASE_ENV.exists():
-        for line in SUPABASE_ENV.read_text(encoding="utf-8").splitlines():
+    env_path = config.supabase_env()
+    legacy = False
+    if env_path is None:
+        env_path = config.legacy_supabase_env()
+        legacy = env_path is not None
+        if legacy:
+            print(f"использую легаси-путь: {env_path}", file=sys.stderr)
+    if env_path is not None:
+        if not env_path.exists():
+            raise SystemExit(f"CONN_SUPABASE_ENV указывает на несуществующий файл {env_path}")
+        for line in env_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("POSTGRES_PASSWORD="):
                 password = line.split("=", 1)[1].strip()
     if not password:
         raise SystemExit(
-            "нет пароля Postgres: задайте CONN_DSN или убедитесь, что "
-            f"{SUPABASE_ENV} содержит POSTGRES_PASSWORD"
+            "нет CONN_DSN: задайте CONN_DSN (postgresql://…) или CONN_SUPABASE_ENV "
+            "(файл .env Supabase-стека с POSTGRES_PASSWORD)"
         )
     # 5433 — Supavisor: он требует арендатора в имени пользователя (`postgres.rtx`),
     # иначе отвечает «no tenant identifier provided» и это выглядит как падение базы.
@@ -116,7 +197,17 @@ def dsn() -> str:
 
 
 def db():
-    conn = psycopg2.connect(dsn())
+    # Сначала проверяем настройку, потом зависимость: без CONN_DSN полезнее
+    # сказать «нет DSN», чем «нет psycopg2» — чинить всё равно DSN.
+    conninfo = dsn()
+    try:
+        import psycopg2
+    except ModuleNotFoundError:
+        raise SystemExit("нужен psycopg2 — установите psycopg2-binary (склад postgres)")
+    try:
+        conn = psycopg2.connect(conninfo)
+    except psycopg2.Error as exc:
+        raise SystemExit(f"склад pg недоступен: {str(exc).strip().splitlines()[0]}")
     conn.autocommit = True
     return conn
 
@@ -212,10 +303,10 @@ def http_check(provider: str, conn: dict, values: dict[str, str]) -> tuple[bool,
     if "{" in url:
         return False, "нет секрета для проверки", None
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT)]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     if conn["transport"] == "vps":
-        cmd += ["--socks5-hostname", SOCKS]
+        cmd += ["--socks5-hostname", config.socks()]
     header = spec.get("header")
     if header:
         name, template = header
@@ -304,8 +395,8 @@ def yandex_mail_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     if token and login:
         cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
                "-H", f"Authorization: OAuth {token}", "https://login.yandex.ru/info?format=json"]
-        if CA_BUNDLE.exists():
-            cmd += ["--cacert", str(CA_BUNDLE)]
+        if config.ca_bundle().exists():
+            cmd += ["--cacert", str(config.ca_bundle())]
         probe = subprocess.run(cmd, capture_output=True, text=True)
         if (probe.stdout or "").strip() not in ("200",):
             return False, f"OAuth-токен не принят Яндексом (HTTP {(probe.stdout or '').strip()})", None
@@ -364,8 +455,8 @@ def yandex_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     if not token:
         return False, "нет секретов: OAUTH_TOKEN", None
     cmd = ["curl", "-sS", "-w", "\n%{http_code}", "-m", str(CURL_TIMEOUT)]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     cmd += ["-H", f"Authorization: OAuth {token}", "https://login.yandex.ru/info?format=json"]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -395,8 +486,8 @@ def yandex_search_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-X", "POST", "-H", f"Authorization: Api-Key {key}", "-H", "content-type: application/json",
            "-d", payload, "https://searchapi.api.cloud.yandex.net/v2/web/search"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -415,8 +506,8 @@ def travelpayouts_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-H", f"X-Access-Token: {token}",
            "https://api.travelpayouts.com/v1/city-directions?origin=MOW&currency=rub"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -434,8 +525,8 @@ def vk_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
         return False, "нет секретов: ACCESS_TOKEN", None
     cmd = ["curl", "-sS", "-m", str(CURL_TIMEOUT),
            "https://api.vk.com/method/users.get?access_token=" + token + "&v=5.199"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -455,8 +546,8 @@ def yandex_disk_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
         return False, "нет секретов: OAUTH_TOKEN", None
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-H", f"Authorization: OAuth {token}", "https://cloud-api.yandex.net/v1/disk/"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -695,7 +786,7 @@ def cmd_transport(cur, args) -> int:
     conn = resolve(cur, args.ref)
     cur.execute("update conn.connections set transport = %s, updated_at = now() where id = %s", (args.kind, conn["id"]))
     audit(cur, "connection.transport", conn["id"], {"transport": args.kind})
-    print(f"транспорт: {args.kind}" + ("  (через SOCKS5 " + SOCKS + ")" if args.kind == "vps" else ""))
+    print(f"транспорт: {args.kind}" + ("  (через config.socks()5 " + config.socks() + ")" if args.kind == "vps" else ""))
     return 0
 
 
@@ -772,12 +863,9 @@ def cmd_rm(cur, args) -> int:
 
 # ------------------------------------------------------------------ вызовы
 
-CAFILE = "/home/user/conn/russian_trusted_root_ca.pem"
-
-
 def ssl_context(cafile: str | None = None):
     """Контекст с корневым сертификатом Минцифры: platform-api2.max.ru без него не проверяется."""
-    path = cafile or CAFILE
+    path = cafile or str(config.ca_bundle())
     if os.path.exists(path):
         return ssl.create_default_context(cafile=path)
     return ssl.create_default_context()
@@ -1501,9 +1589,173 @@ def cmd_release(cur, args) -> int:
     return 1
 
 
+# ------------------------------------------------------------- установка
+
+def split_sql(text: str) -> list[str]:
+    """Режет SQL на операторы по `;`, не трогая литералы, комментарии и `$$`-тела.
+
+    Схема появится в репозитории позже (C6); `text.split(';')` сломал бы функции
+    `language plpgsql`, поэтому разбор идёт посимвольно с учётом кавычек.
+    """
+    statements: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None  # "'", '"' или dollar-тег вроде "$$"
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if quote.startswith("$"):
+                if text.startswith(quote, i):
+                    buf.append(quote)
+                    i += len(quote)
+                    quote = None
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            buf.append(ch)
+            if ch == quote:
+                if i + 1 < n and text[i + 1] == quote:  # '' и "" — экранированная кавычка
+                    buf.append(quote)
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if text.startswith("--", i):
+            end = text.find("\n", i)
+            if end == -1:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:end + 1])
+                i = end + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:end + 2])
+                i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "$":
+            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", text[i:])
+            if match:
+                quote = match.group(0)
+                buf.append(quote)
+                i += len(quote)
+                continue
+        if ch == ";":
+            statement = "".join(buf).strip()
+            if statement:
+                statements.append(statement)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+def cmd_init(args) -> int:
+    """Создаёт `CONN_HOME`, ключ и токен, затем проверяет склад (`select 1`).
+
+    Порядок намеренный: если склад недоступен, артефакты уже на месте — человеку
+    не нужно чинить DSN, чтобы получить ключ. Каталог провайдеров здесь не
+    заполняется: это шаг C6, а не установка.
+    """
+    home = config.home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        os.chmod(home, 0o700)
+    except OSError as exc:
+        raise SystemExit(f"не удалось подготовить {home}: {exc}")
+
+    master_key()
+    token_path = write_api_token()
+    print(f"CONN_HOME: {home}")
+    print(f"ключ: {config.master_key_file()}")
+    print(f"токен: {token_path}")
+
+    if config.store() == "file":
+        raise SystemExit(
+            "склад file ещё не реализован (шаг C4) — init пока проверяет только postgres; "
+            "артефакты ключа и токена уже созданы"
+        )
+
+    conn = db()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("select 1")
+            cur.fetchone()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    print("store: pg ok")
+    print("каталог провайдеров не заполняется здесь: это шаг C6")
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    """Идемпотентно применяет `server/schema/conn.sql`; без файла — отказ, не стек."""
+    schema = config.schema_file()
+    if not schema.exists():
+        raise SystemExit(
+            f"нет схемы {schema}: migrate применяет `server/schema/conn.sql`; "
+            "в репозитории этого файла пока нет (шаг C6) — положите его и повторите"
+        )
+    try:
+        text = schema.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"не читается схема {schema}: {exc}")
+    statements = split_sql(text)
+    if not statements:
+        raise SystemExit(f"схема {schema} пуста — применять нечего")
+
+    conn = db()
+    try:
+        cur = conn.cursor()
+        try:
+            for statement in statements:
+                cur.execute(statement)
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    print(f"migrate: применено операторов {len(statements)} из {schema}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser(
+        "init",
+        help="создать CONN_HOME, ключ, токен и проверить склад",
+        description="Создаёт CONN_HOME (0700), master.key (0600) и api-token (0600), "
+                    "затем проверяет склад запросом select 1 (нужен CONN_DSN).",
+    )
+    p.set_defaults(fn=cmd_init, needs_db=False)
+    p = sub.add_parser(
+        "migrate",
+        help="применить server/schema/conn.sql (идемпотентно)",
+        description="Идемпотентно применяет server/schema/conn.sql; без файла схемы "
+                    "отказывает одной строкой, без стека.",
+    )
+    p.set_defaults(fn=cmd_migrate, needs_db=False)
 
     p = sub.add_parser("providers")
     p.add_argument("--long", action="store_true", help="печатать ссылки поддержки целиком")
@@ -1592,6 +1844,12 @@ def main() -> int:
     p = sub.add_parser("rm"); p.add_argument("ref"); p.set_defaults(fn=cmd_rm)
 
     args = parser.parse_args()
+    if not getattr(args, "needs_db", True):
+        return args.fn(args)
+    if args.cmd == "secret":
+        # Секрет шифруется: без cryptography сообщение обязано называть его, а не
+        # склад — DoD A3 проверяет именно эту строку.
+        _aesgcm()
     conn = db()
     with conn.cursor() as cur:
         return args.fn(cur, args)

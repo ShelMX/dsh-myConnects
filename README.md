@@ -44,8 +44,9 @@ on the owner's server; the agent asks for a capability, never for a key.
 
 ## Requirements
 
-- Linux server with Docker (the database lives in [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase)).
-- Python 3.12 with `cryptography` and `psycopg[binary]`.
+- Linux (systemd --user) or macOS 13+ (LaunchAgent); Postgres lives in
+  [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase).
+- Python 3.12 with `cryptography` and `psycopg2-binary`.
 - DSH 0.2.2-rc.5 or newer for the panel.
 - Two localhost ports: `8010` (HTTP API and panel) and `8090` (MCP).
 
@@ -54,23 +55,27 @@ on the owner's server; the agent asks for a capability, never for a key.
 ```bash
 git clone https://github.com/ShelMX/dsh-myConnects.git
 cd dsh-myConnects
-./scripts/install.sh            # venv, deps, systemd unit, panel link
+./scripts/install.sh            # venv, deps, unit/LaunchAgent, panel link
 ./scripts/verify.sh             # health, providers, one real check
 ```
 
 ## Install steps for an agent
 
-1. **Check correspondence** — `curl -s 127.0.0.1:8010/health`; if it answers,
-   the service is installed and a second copy must not be started.
-2. **Port the code (optional)** — export connections from an older registry with
-   `connctl.py export`, import with `connctl.py import` (adds only new refs).
+1. **Check correspondence** — `curl -s -H "x-conn-token: $(cat ~/.dsh/conn/api-token)" 127.0.0.1:8010/health`;
+   if it answers, the service is installed and a second copy must not be started.
+2. **Prepare the store and key** — `connctl.py init` creates `CONN_HOME` (0700),
+   `master.key` (0600) and `api-token` (0600), then checks the store with `select 1`
+   and prints `store: pg ok`. `connctl.py migrate` applies `server/schema/conn.sql`
+   idempotently; while that file is not in the repository the command refuses with
+   a clear message instead of a traceback. The provider catalogue is filled by the
+   schema step, not by `init`.
 3. **Install the plugin** — `dsh plugin --profile <name> add ./panel/connectors-panel`
    then restart the web server; the sidebar gains «Подключения».
-4. **Dependencies (optional)** — `psycopg[binary]` and `cryptography` are installed
-   by `scripts/install.sh` into `server/venv`.
-5. **Configure** — `connctl.py init` writes `CONN_MASTER_KEY` to
-   `~/.dsh/conn/master.key` (0600) and creates `conn.providers` from the manifest
-   catalogue; then verify with `./scripts/verify.sh` and keep the previous key.
+4. **Dependencies (optional)** — `cryptography` and `psycopg2-binary` are installed
+   by `scripts/install.sh` into `$CONN_HOME/venv` (`~/.dsh/conn/venv` by
+   default). `psycopg2-binary` is installed only for `CONN_STORE=postgres`.
+5. **Configure** — check `~/.dsh/conn/conn.json` (ports, store) or set
+   `CONN_API_PORT`/`CONN_STORE`; then verify with `./scripts/verify.sh`.
 
 ## Capabilities and limits
 
