@@ -339,3 +339,17 @@ def test_install_and_wrapper_use_curl_stdin_config():
     assert "-K -" in wrapper
     assert '-H "x-conn-token:' not in install
     assert '-H "x-conn-token:' not in wrapper
+
+
+# ------------------------------------------------- D9: node не обязателен
+
+def test_verify_checks_node_only_when_present():
+    text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
+    assert "command -v node" in text
+    assert "node --check" in text
+
+
+def test_service_wants_network_online():
+    unit = (ROOT / "server" / "conn-api.service").read_text(encoding="utf-8")
+    assert "Wants=network-online.target" in unit
+    assert "After=network-online.target" in unit

@@ -66,3 +66,8 @@ def test_document_matches_health_status_codes():
     text = DOC.read_text(encoding="utf-8")
     assert "503" in text and "store" in text
     assert "не проверяет склад" not in text
+
+
+def test_document_says_node_is_optional():
+    text = DOC.read_text(encoding="utf-8")
+    assert "Node" in text and "не обязателен" in text

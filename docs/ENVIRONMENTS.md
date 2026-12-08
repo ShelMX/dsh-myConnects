@@ -38,6 +38,15 @@ macOS — LaunchAgent в GUI-сессии, Linux — `systemd --user`.
 LaunchAgent выходит с кодом 0, если `/health` уже отвечает (иначе
 `KeepAlive.SuccessfulExit=false` устроил бы цикл рестартов каждые 10 с).
 
+## 2.1. Зависимости
+
+- Python 3.12+; `install.sh` создаёт `$PREFIX/venv` с `cryptography` и `PyYAML`.
+- `psycopg2-binary` — только для `CONN_STORE=postgres`; без Postgres сервис
+  запускается, но `/health` отдаёт 503 (см. §5).
+- Docker и Postgres — только для склада `postgres` (Supabase-стек).
+- Node — **не обязателен** для работы панели (plain ESM). `verify.sh` проверяет
+  синтаксис `client.js` только если `node` найден; CI (A7) использует `node --test`.
+
 ## 3. Запуск
 
 ### macOS (LaunchAgent, GUI-сессия)

@@ -53,6 +53,10 @@ for ref in "$@"; do
 done
 
 [[ -f panel/connectors-panel/client.js ]] || fail "нет клиента панели"
-node --check panel/connectors-panel/client.js || fail "синтаксис client.js"
+if command -v node >/dev/null 2>&1; then
+  node --check panel/connectors-panel/client.js || fail "синтаксис client.js"
+else
+  echo "предупреждение: node нет — синтаксис client.js не проверен (панель работает без node)" >&2
+fi
 
 echo "OK: сервис жив, провайдеров $count"
