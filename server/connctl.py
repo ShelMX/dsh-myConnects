@@ -19,33 +19,28 @@ CONNECTORS_MASTER_KEY) и лежат в базе только шифртекст
 
 from __future__ import annotations
 
-import shlex
-import subprocess
-import urllib.error
-
 import argparse
 import base64
 import imaplib
 import json
-import time
 import os
 import re
 import secrets as pysecrets
+import shlex
 import smtplib
-import ssl
 import socket
+import ssl
 import subprocess
+import sys
+import time
 import urllib.error
 import urllib.parse
-import urllib.parse
 import urllib.request
-import sys
 from pathlib import Path
 
-import psycopg2
-import psycopg2.extras
-import yaml
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+# Необязательные зависимости (psycopg2, cryptography, PyYAML) импортируются
+# внутри функций: `connctl --help` и `import connctl` работают на машине без них,
+# а вызов подсказывает одну строку «нужен X» вместо стека.
 
 CREDS = Path.home() / ".dsh" / ".credentials.yaml"
 SUPABASE_ENV = Path("/home/user/supabase-docker/supabase/docker/.env")
@@ -62,13 +57,29 @@ CA_BUNDLE = Path(__file__).resolve().parent / "ca-bundle.pem"
 
 # ---------------------------------------------------------------- ключ и шифр
 
+def _aesgcm():
+    """AES-GCM из `cryptography`; без пакета — одна строка, не стек."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ModuleNotFoundError:
+        raise SystemExit("нужен cryptography — установите cryptography (шифрование секретов)")
+    return AESGCM
+
+
 def master_key() -> bytes:
     """Ключ из refs; при первом запуске создаётся и записывается туда же."""
-    data = yaml.safe_load(CREDS.read_text(encoding="utf-8")) if CREDS.exists() else {}
-    data = data or {}
+    data = {}
+    if CREDS.exists():
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            raise SystemExit("нужен PyYAML — установите PyYAML (чтение ~/.dsh/.credentials.yaml)")
+        data = yaml.safe_load(CREDS.read_text(encoding="utf-8")) or {}
     refs = data.setdefault("refs", {})
     key_b64 = refs.get("CONNECTORS_MASTER_KEY")
     if not key_b64:
+        import yaml
+
         key_b64 = base64.b64encode(pysecrets.token_bytes(32)).decode()
         refs["CONNECTORS_MASTER_KEY"] = key_b64
         CREDS.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +89,7 @@ def master_key() -> bytes:
 
 
 def encrypt(plain: str) -> str:
-    aes = AESGCM(master_key())
+    aes = _aesgcm()(master_key())
     nonce = pysecrets.token_bytes(12)
     ct = aes.encrypt(nonce, plain.encode(), None)
     return "v1:" + base64.b64encode(nonce + ct).decode()
@@ -86,7 +97,7 @@ def encrypt(plain: str) -> str:
 
 def decrypt(blob: str) -> str:
     raw = base64.b64decode(blob.split(":", 1)[1])
-    return AESGCM(master_key()).decrypt(raw[:12], raw[12:], None).decode()
+    return _aesgcm()(master_key()).decrypt(raw[:12], raw[12:], None).decode()
 
 
 def hint_of(value: str) -> str:
@@ -116,7 +127,14 @@ def dsn() -> str:
 
 
 def db():
-    conn = psycopg2.connect(dsn())
+    try:
+        import psycopg2
+    except ModuleNotFoundError:
+        raise SystemExit("нужен psycopg2 — установите psycopg2-binary (склад postgres)")
+    try:
+        conn = psycopg2.connect(dsn())
+    except psycopg2.Error as exc:
+        raise SystemExit(f"склад pg недоступен: {str(exc).strip().splitlines()[0]}")
     conn.autocommit = True
     return conn
 
