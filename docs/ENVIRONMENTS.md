@@ -108,12 +108,13 @@ CONN_HOME=~/.dsh/conn ~/.dsh/conn/venv/bin/python ~/.dsh/conn/app/server/mcp_ser
 - `connctl.py providers/add/secret/show/check/audit` и HTTP-маршруты
   `/providers`, `/connections`, `/checks`.
 
-**Не требует Postgres:**
+**Не требует Postgres для запуска:**
 
-- `conn-api` и `conn-mcp` **запускаются** и отвечают на `/health`;
-- панель (ESM-модуль) загружается и рисует пилюлю;
-- `GET /health` у API не проверяет склад — 200 сам по себе не доказывает, что
-  база доступна (это известное ограничение, не «всё работает»).
+- `conn-api` и `conn-mcp` **запускаются**, но это не значит «работают»:
+- `GET /health` у API проверяет склад (`select 1`) и без живой базы отдаёт
+  **503** с телом `{"ok": false, "store": "down"}`; 200 означает, что склад
+  действительно ответил. `conn-mcp` на `/health` проверяет только процесс;
+- панель (ESM-модуль) загружается и рисует пилюлю — данные из склада не придут.
 
 `CONN_STORE=file` и `~/.dsh/conn/local.db` — **не работают** до шага C4:
 установщик отказывает одной строкой, `connctl.py init` — сообщением
