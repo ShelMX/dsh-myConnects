@@ -206,3 +206,15 @@ def test_install_reports_health_503_as_store_down(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ------------------------------------------------- D3: легаси-путь на станции
+
+def test_install_dry_run_reports_legacy_supabase_env(tmp_path):
+    legacy = tmp_path / "supabase-docker" / "supabase" / "docker" / ".env"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("POSTGRES_PASSWORD=x\n", encoding="utf-8")
+    result = _run(INSTALL, ["--dry-run", "--prefix", str(tmp_path / "conn")], _env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert "легаси" in result.stdout
+    assert "НЕ задан" not in result.stdout

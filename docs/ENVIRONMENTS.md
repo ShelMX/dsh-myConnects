@@ -120,6 +120,27 @@ CONN_HOME=~/.dsh/conn ~/.dsh/conn/venv/bin/python ~/.dsh/conn/app/server/mcp_ser
 «склад file ещё не реализован (шаг C4)». Не обещайте пользователю работу без
 склада.
 
+## 5.1. Миграция станции (старый юнит из `main`)
+
+До A2 сервис сам читал `$HOME/supabase-docker/supabase/docker/.env`.
+Новый код сохраняет этот путь как легаси: если `CONN_DSN` и
+`CONN_SUPABASE_ENV` не заданы, `connctl.dsn()` читает
+`$HOME/supabase-docker/supabase/docker/.env` и пишет в stderr
+`использую легаси-путь: …`.
+
+Порядок обновления без ручной правки юнита:
+
+1. `git pull --ff-only` — старый юнит продолжает работать: DSN находится через
+   легаси-путь, `/health` снова проверяет склад (200 или 503, а не пустой ответ).
+2. `./scripts/install.sh --prefix ~/.dsh/conn` — установщик находит легаси-файл,
+   пишет `~/.dsh/conn/conn.env` (0600) с `CONN_SUPABASE_ENV=<путь>` и рендерит
+   юнит/plist с `EnvironmentFile`/`CONN_ENV_FILE`. Юнит не перезаписывается,
+   пока рендер и `/health` не проверены; при сбое возвращается прежний файл.
+3. Если DSN задан вручную, экспортируйте `CONN_DSN` один раз при установке —
+   он попадёт только в `conn.env` (0600), не в plist/юнит.
+
+`conn.env` — единственный дом DSN для службы. Секретов в plist/юните нет.
+
 ## 6. Секреты
 
 - Токен API — файл `~/.dsh/conn/api-token`, не значение в plist/юните.

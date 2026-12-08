@@ -174,6 +174,12 @@ def dsn() -> str:
         return os.environ["CONN_DSN"]
     password = None
     env_path = config.supabase_env()
+    legacy = False
+    if env_path is None:
+        env_path = config.legacy_supabase_env()
+        legacy = env_path is not None
+        if legacy:
+            print(f"использую легаси-путь: {env_path}", file=sys.stderr)
     if env_path is not None:
         if not env_path.exists():
             raise SystemExit(f"CONN_SUPABASE_ENV указывает на несуществующий файл {env_path}")

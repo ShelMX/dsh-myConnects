@@ -53,3 +53,10 @@ def test_document_does_not_promise_work_without_a_store():
 
 def test_document_has_no_station_paths():
     assert "/home/user" not in DOC.read_text(encoding="utf-8")
+
+
+def test_document_describes_station_migration():
+    text = DOC.read_text(encoding="utf-8")
+    assert "легаси-путь" in text
+    assert "conn.env" in text
+    assert "supabase-docker" in text

@@ -124,6 +124,7 @@ APP_DIR="$PREFIX/app-v$VERSION"
 VENV="$PREFIX/venv"
 CONN_JSON="$PREFIX/conn.json"
 CONN_ENV="$PREFIX/conn.env"
+LEGACY_SUPABASE_ENV="$HOME/supabase-docker/supabase/docker/.env"
 
 # --------------------------------------------------------------- dry-run
 
@@ -139,6 +140,8 @@ if ((DRY_RUN)); then
     echo "dsn: задан (CONN_DSN)"
   elif [[ -n "${CONN_SUPABASE_ENV:-}" ]]; then
     echo "dsn: задан (CONN_SUPABASE_ENV)"
+  elif [[ -f "$LEGACY_SUPABASE_ENV" ]]; then
+    echo "dsn: задан (легаси: $LEGACY_SUPABASE_ENV)"
   else
     echo "dsn: НЕ задан — реальная установка откажет, пока нет Postgres"
   fi
@@ -168,7 +171,6 @@ fi
 
 # D3: станция до A2 сама читала этот файл. Если DSN не задан, читаем его снова,
 # одной функцией совместимости: иначе `git pull + restart` теряет склад.
-LEGACY_SUPABASE_ENV="$HOME/supabase-docker/supabase/docker/.env"
 if [[ -z "${CONN_DSN:-}" && -z "${CONN_SUPABASE_ENV:-}" && -f "$LEGACY_SUPABASE_ENV" ]]; then
   export CONN_SUPABASE_ENV="$LEGACY_SUPABASE_ENV"
   echo "использую легаси-путь: $LEGACY_SUPABASE_ENV" >&2

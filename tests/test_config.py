@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import config
+import connctl
 
 
 @pytest.fixture
@@ -173,3 +174,30 @@ def test_no_station_absolute_paths_in_server():
             if "/home/user" in line:
                 offenders.append(f"{path.relative_to(config.APP_ROOT)}:{number}: {line.strip()}")
     assert not offenders, offenders
+
+
+# ------------------------------------------------- D3: легаси-склад станции
+
+def test_dsn_reads_legacy_supabase_env_and_logs(home, monkeypatch, capsys):
+    """D3: старый код читал $HOME/supabase-docker/.../.env; новый не теряет склад."""
+    legacy = home / "supabase-docker" / "supabase" / "docker" / ".env"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("POSTGRES_PASSWORD=s3cret\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_DSN", raising=False)
+    monkeypatch.delenv("CONN_SUPABASE_ENV", raising=False)
+    assert connctl.dsn() == "postgresql://postgres.rtx:s3cret@127.0.0.1:5433/postgres"
+    assert "легаси-путь" in capsys.readouterr().err
+
+
+def test_dsn_explicit_env_beats_legacy(home, monkeypatch, capsys):
+    legacy = home / "supabase-docker" / "supabase" / "docker" / ".env"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("POSTGRES_PASSWORD=legacy\n", encoding="utf-8")
+    explicit = home / "explicit.env"
+    explicit.write_text("POSTGRES_PASSWORD=explicit\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_DSN", raising=False)
+    monkeypatch.setenv("CONN_SUPABASE_ENV", str(explicit))
+    assert "explicit" in connctl.dsn()
+    assert "легаси-путь" not in capsys.readouterr().err

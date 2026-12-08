@@ -158,6 +158,16 @@ def supabase_env() -> Path | None:
     return Path(env) if env else None
 
 
+def legacy_supabase_env() -> Path | None:
+    """D3: старый дом DSN на станции — `$HOME/supabase-docker/supabase/docker/.env`.
+
+    До A2 сервис читал этот файл сам. Путь собран от `HOME`, а не абсолютом
+    станции: на маке такого файла нет, и функция возвращает `None`.
+    """
+    path = Path.home() / "supabase-docker" / "supabase" / "docker" / ".env"
+    return path if path.exists() else None
+
+
 def legacy_credentials_file() -> Path:
     """Старый дом ключа (до A2): читается, но больше не пишется."""
     return Path.home() / ".dsh" / ".credentials.yaml"
