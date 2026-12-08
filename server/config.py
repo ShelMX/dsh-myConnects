@@ -145,8 +145,13 @@ def socks() -> str:
 
 
 def schema_file() -> Path:
-    """Схема склада, которую применяет `connctl.py migrate`."""
-    return APP_ROOT / "schema" / "conn.sql"
+    """Схема склада, которую применяет `connctl.py migrate`.
+
+    Путь можно переопределить переменной `CONN_SCHEMA_FILE` — тестам и
+    упаковщику это нужно, чтобы проверить отказ без файла.
+    """
+    override = os.environ.get("CONN_SCHEMA_FILE")
+    return Path(override).expanduser() if override else APP_ROOT / "schema" / "conn.sql"
 
 
 def supabase_env() -> Path | None:

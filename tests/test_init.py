@@ -27,6 +27,8 @@ class Error(Exception):
     pass
 
 class _Cur:
+    def __init__(self, conn=None):
+        self.connection = conn
     def execute(self, sql, params=None):
         pass
     def fetchone(self):
@@ -38,7 +40,9 @@ class _Conn:
     def __init__(self):
         self.autocommit = False
     def cursor(self):
-        return _Cur()
+        return _Cur(self)
+    def commit(self):
+        pass
     def close(self):
         pass
 
@@ -149,8 +153,10 @@ def test_init_refuses_file_store_honestly(home):
     assert "Traceback" not in result.stderr
 
 
-def test_migrate_without_schema_refuses_and_does_not_traceback(home):
-    result = _run(home, "migrate")
+def test_migrate_without_schema_refuses_and_does_not_traceback(home, monkeypatch):
+    # Схема теперь лежит в репозитории (server/schema/conn.sql), поэтому проверяем
+    # отказ на пустом месте: каталог схемы подменяем на несуществующий.
+    result = _run(home, "migrate", CONN_SCHEMA_FILE=str(home / "missing" / "conn.sql"))
     assert result.returncode != 0
     assert "нет схемы" in result.stderr
     assert "conn.sql" in result.stderr

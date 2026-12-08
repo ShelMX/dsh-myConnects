@@ -3,6 +3,23 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] — 2026-12-08
+
+Номер: patch — на чистой базе установка не давала добавить подключение, а `migrate`
+отказывал, потому что схемы не было в репозитории; ошибок поведения не меняли.
+
+### Added
+- `server/schema/conn.sql` — схема `conn` (11 таблиц), снятая дампом со станции, без
+  грантов ролям Supabase: теперь `connctl.py migrate` на пустой базе работает из репозитория.
+- `CONN_SCHEMA_FILE` — переопределение пути схемы (тестам и упаковке); строка в `docs/ENVIRONMENTS.md`.
+
+### Fixed
+- `connctl.py init` сеет строку `conn.users` (`owner`) идемпотентно: `conn.connections.owner_user` —
+  внешний ключ, поэтому первый `add` на новой базе падал `Key (owner_user)=(owner) is not present
+  in table "users"`.
+- Дамп схемы содержал psql-метакоманды `\restrict`/`\unrestrict` (PostgreSQL 17.6): при разборе
+  SQL они не исполнялись бы; убраны из файла.
+
 ## [0.8.0] — 2026-12-08
 
 Номер: minor — появилась единая точка исполнения операции по HTTP и MCP-инструменты

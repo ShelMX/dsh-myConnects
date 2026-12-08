@@ -1703,6 +1703,22 @@ def cmd_init(args) -> int:
             cur.close()
     finally:
         conn.close()
+    # Владелец нужен раньше первого подключения: conn.connections.owner_user —
+    # внешний ключ на conn.users, и `add` падает на чистой базе (C-1).
+    conn = db()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "insert into conn.users (id, title, kind) values (%s, %s, 'owner') "
+                "on conflict (id) do nothing",
+                (os.environ.get("CONN_ACTOR", "owner"), "Владелец"),
+            )
+            cur.connection.commit()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
     print("store: pg ok")
     print("каталог провайдеров не заполняется здесь: это шаг C6")
     return 0

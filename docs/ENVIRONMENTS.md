@@ -100,6 +100,7 @@ CONN_HOME=~/.dsh/conn ~/.dsh/conn/venv/bin/python ~/.dsh/conn/app/server/mcp_ser
 | `CONN_CA_BUNDLE` | `server/config.py` | `<app>/server/ca-bundle.pem` | CA для исходящих проверок (Минцифры) |
 | `CONN_SOCKS` | `server/config.py` | `127.0.0.1:1080` | SOCKS5 для проверок провайдеров |
 | `CONN_ACTOR` | `server/connctl.py` | `owner` | автор записи в аудите |
+| `CONN_SCHEMA_FILE` | нет | путь к `conn.sql`, который применяет `migrate` (по умолчанию `server/schema/conn.sql`) | тесты и упаковка |
 | `HOME` | `server/config.py` | — | база для `~/.dsh` |
 | `PATH` | plist/юнит | — | launchd не наследует PATH оболочки; в шаблоне задан явно |
 
