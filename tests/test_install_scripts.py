@@ -1,0 +1,144 @@
+"""A4: `scripts/install.sh` — тесты по выводу `--dry-run`.
+
+Установка на этой машине не запускается: тесты проверяют `bash -n`, план
+(`--dry-run`), отказы предпроверок (до создания каталогов) и разбор путей.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALL = ROOT / "scripts" / "install.sh"
+
+
+def _env(home: Path, fake_uname: str | None = None, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CONN_")}
+    env["HOME"] = str(home)
+    env.pop("CONN_DSN", None)
+    env.pop("CONN_SUPABASE_ENV", None)
+    if fake_uname is not None:
+        bin_dir = home / "fakebin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        script = bin_dir / "uname"
+        script.write_text(f"#!/bin/sh\nprintf '%s\\n' '{fake_uname}'\n", encoding="utf-8")
+        script.chmod(0o755)
+        env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+    env.update(extra)
+    return env
+
+
+def _run(script: Path, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(script), *args],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+# ------------------------------------------------------------------ синтаксис
+
+
+def test_bash_syntax_of_shell_scripts():
+    scripts = sorted((ROOT / "scripts").glob("*.sh"))
+    scripts += sorted((ROOT / "scripts" / "launchd").glob("*.sh"))
+    assert scripts, "нет shell-скриптов"
+    for script in scripts:
+        result = subprocess.run(
+            ["bash", "-n", str(script)], capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 0, f"{script}: {result.stderr}"
+
+
+# ------------------------------------------------------------------ install
+
+
+def test_install_dry_run_prints_eight_steps_and_two_plists(tmp_path):
+    prefix = tmp_path / "conn"
+    result = _run(INSTALL, ["--dry-run", "--prefix", str(prefix)], _env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    output = result.stdout
+    assert "Traceback" not in result.stderr
+    steps = [line for line in output.splitlines() if line.startswith("[")]
+    assert len(steps) == 8, output
+    plists = [line for line in output.splitlines() if line.startswith("plist:")]
+    assert len(plists) == 2, output
+    assert all(str(tmp_path / "Library" / "LaunchAgents") in line for line in plists)
+    assert f"prefix: {prefix}" in output
+    assert not prefix.exists(), "dry-run создал каталог установки"
+    assert not (tmp_path / ".dsh").exists(), "dry-run создал ~/.dsh"
+
+
+def test_install_dry_run_linux_branch_reports_systemd_unit(tmp_path):
+    prefix = tmp_path / "conn"
+    result = _run(
+        INSTALL, ["--dry-run", "--prefix", str(prefix)], _env(tmp_path, fake_uname="Linux")
+    )
+    assert result.returncode == 0, result.stderr
+    output = result.stdout
+    assert len([line for line in output.splitlines() if line.startswith("[")]) == 8
+    assert not [line for line in output.splitlines() if line.startswith("plist:")]
+    units = [line for line in output.splitlines() if line.startswith("unit:")]
+    assert len(units) == 1, output
+    assert str(tmp_path / ".config" / "systemd" / "user") in units[0]
+
+
+def test_install_help_lists_flags(tmp_path):
+    result = _run(INSTALL, ["--help"], _env(tmp_path))
+    assert result.returncode == 0
+    for flag in ("--dry-run", "--prefix", "--profile"):
+        assert flag in result.stdout
+
+
+def test_install_rejects_unknown_flag(tmp_path):
+    result = _run(INSTALL, ["--wat"], _env(tmp_path))
+    assert result.returncode == 2
+    assert "--wat" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_install_refuses_file_store_before_creating_prefix(tmp_path):
+    prefix = tmp_path / "conn"
+    env = _env(tmp_path, CONN_STORE="file", CONN_DSN="postgresql://u@127.0.0.1:5432/db")
+    result = _run(INSTALL, ["--prefix", str(prefix)], env)
+    assert result.returncode != 0
+    stderr = result.stderr.strip()
+    assert stderr.count("\n") == 0, stderr
+    assert "C4" in stderr
+    assert "Traceback" not in stderr
+    assert not prefix.exists(), "отказ склада file успел создать каталог"
+
+
+def test_install_refuses_missing_dsn_before_creating_prefix(tmp_path):
+    prefix = tmp_path / "conn"
+    result = _run(INSTALL, ["--prefix", str(prefix)], _env(tmp_path))
+    assert result.returncode != 0
+    stderr = result.stderr.strip()
+    assert "CONN_DSN" in stderr
+    assert stderr.count("\n") == 0, stderr
+    assert not prefix.exists()
+
+
+def test_install_refuses_occupied_port_before_creating_prefix(tmp_path):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        prefix = tmp_path / "conn"
+        env = _env(
+            tmp_path,
+            CONN_DSN="postgresql://u@127.0.0.1:5432/db",
+            CONN_API_PORT=str(port),
+            CONN_MCP_PORT=str(port + 1),
+        )
+        result = _run(INSTALL, ["--prefix", str(prefix)], env)
+        assert result.returncode != 0
+        assert str(port) in result.stderr
+        assert result.stderr.strip().count("\n") == 0, result.stderr
+        assert not prefix.exists()

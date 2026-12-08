@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-PY="server/venv/bin/python"
+PY="${CONN_PYTHON:-server/venv/bin/python}"
 [[ -x "$PY" ]] || PY="python3"
 
 if [[ "${1:-}" == "--local" ]]; then
