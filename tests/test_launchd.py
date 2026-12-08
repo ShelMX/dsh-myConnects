@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL = ROOT / "scripts" / "install.sh"
 TEMPLATES = ROOT / "server" / "launchd"
 API_TEMPLATE = TEMPLATES / "ru.local.dsh-conn-api.plist.in"
 MCP_TEMPLATE = TEMPLATES / "ru.local.dsh-conn-mcp.plist.in"
@@ -102,6 +103,58 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def _function_block(script: Path, name: str) -> str:
+    text = script.read_text(encoding="utf-8")
+    start = text.index(f"{name}() {{")
+    end = text.index("\n}\n", start) + 3
+    return text[start:end]
+
+
+def test_launchd_failure_restores_previous_plists(tmp_path):
+    """N2: сбой установки возвращает прежние plist, а не оставляет новый."""
+    old = tmp_path / "old.plist"
+    old.write_text("OLD", encoding="utf-8")
+    api = tmp_path / "api.plist"
+    api.write_text("NEW", encoding="utf-8")
+    mcp = tmp_path / "mcp.plist"
+    mcp.write_text("NEW", encoding="utf-8")
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "api.bak").write_text("OLD", encoding="utf-8")
+    (backups / "mcp.bak").write_text("OLD-MCP", encoding="utf-8")
+    log = tmp_path / "launchctl.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "launchctl"
+    tool.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n', encoding="utf-8")
+    tool.chmod(0o755)
+    function = _function_block(INSTALL, "restore_launchd")
+    script = f"""set -u
+UID_NUM=501
+API_LABEL=ru.local.dsh-conn-api
+MCP_LABEL=ru.local.dsh-conn-mcp
+API_PLIST={api}
+MCP_PLIST={mcp}
+API_BACKUP={backups / 'api.bak'}
+MCP_BACKUP={backups / 'mcp.bak'}
+{function}
+restore_launchd
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert api.read_text(encoding="utf-8") == "OLD"
+    assert mcp.read_text(encoding="utf-8") == "OLD-MCP"
+    calls = log.read_text(encoding="utf-8")
+    assert "bootout gui/501/ru.local.dsh-conn-api" in calls
+    assert "bootout gui/501/ru.local.dsh-conn-mcp" in calls
 
 
 def test_api_wrapper_exits_zero_when_health_is_live(tmp_path):

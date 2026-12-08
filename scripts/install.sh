@@ -420,13 +420,40 @@ wait_bootout() {
   return 0
 }
 
+restore_launchd() {
+  # N2: симметрично systemd — вернуть прежние plist целиком, а новый агент
+  # снять. Иначе RunAtLoad=true остаётся без рабочей службы.
+  launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
+  launchctl bootout "gui/$UID_NUM/$MCP_LABEL" >/dev/null 2>&1 || true
+  if [[ -n "${API_BACKUP:-}" && -f "$API_BACKUP" ]]; then
+    mv -f "$API_BACKUP" "$API_PLIST"
+  else
+    rm -f "$API_PLIST"
+  fi
+  if [[ -n "${MCP_BACKUP:-}" && -f "$MCP_BACKUP" ]]; then
+    mv -f "$MCP_BACKUP" "$MCP_PLIST"
+  else
+    rm -f "$MCP_PLIST"
+  fi
+}
+
 install_launchd() {
   mkdir -p "$PLIST_DIR" || fail "не удалось создать $PLIST_DIR"
+  API_BACKUP=""
+  MCP_BACKUP=""
+  if [[ -f "$API_PLIST" ]]; then
+    API_BACKUP="$API_PLIST.bak.$$"
+    cp -p "$API_PLIST" "$API_BACKUP" || fail "не удалось сохранить $API_PLIST"
+  fi
+  if [[ -f "$MCP_PLIST" ]]; then
+    MCP_BACKUP="$MCP_PLIST.bak.$$"
+    cp -p "$MCP_PLIST" "$MCP_BACKUP" || fail "не удалось сохранить $MCP_PLIST"
+  fi
   render "$APP_DIR/server/launchd/ru.local.dsh-conn-api.plist.in" "$API_PLIST"
   render "$APP_DIR/server/launchd/ru.local.dsh-conn-mcp.plist.in" "$MCP_PLIST"
   if command -v plutil >/dev/null 2>&1; then
-    plutil -lint "$API_PLIST" >/dev/null || { rm -f "$API_PLIST"; fail "plutil: $API_PLIST невалиден"; }
-    plutil -lint "$MCP_PLIST" >/dev/null || { rm -f "$MCP_PLIST"; fail "plutil: $MCP_PLIST невалиден"; }
+    plutil -lint "$API_PLIST" >/dev/null || { restore_launchd; fail "plutil: $API_PLIST невалиден"; }
+    plutil -lint "$MCP_PLIST" >/dev/null || { restore_launchd; fail "plutil: $MCP_PLIST невалиден"; }
   fi
 
   launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
@@ -436,13 +463,14 @@ install_launchd() {
   wait_bootout "$MCP_LABEL"
 
   if ! err="$(launchctl bootstrap "gui/$UID_NUM" "$API_PLIST" 2>&1)"; then
+    restore_launchd
     rollback_app
     fail "launchctl bootstrap api: ${err%%$'\n'*}"
   fi
   if wait_health health_api; then rc=0; else rc=$?; fi
   if ((rc != 0)); then
     tail -n 5 "$LOG_DIR/api.err.log" >&2 2>/dev/null || true
-    launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
+    restore_launchd
     rollback_app
     if ((rc == 2)); then
       fail "conn-api: /health 503 store down — служба жива, склад нет; проверьте $CONN_ENV"
@@ -451,17 +479,18 @@ install_launchd() {
   fi
 
   if ! err="$(launchctl bootstrap "gui/$UID_NUM" "$MCP_PLIST" 2>&1)"; then
-    launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
+    restore_launchd
     rollback_app
     fail "launchctl bootstrap mcp: ${err%%$'\n'*}"
   fi
   if ! wait_health health_mcp; then
     tail -n 5 "$LOG_DIR/mcp.err.log" >&2 2>/dev/null || true
-    launchctl bootout "gui/$UID_NUM/$MCP_LABEL" >/dev/null 2>&1 || true
-    launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
+    restore_launchd
     rollback_app
     fail "conn-mcp не ответил /health за 15 с (лог: $LOG_DIR/mcp.err.log)"
   fi
+  [[ -n "$API_BACKUP" ]] && rm -f "$API_BACKUP"
+  [[ -n "$MCP_BACKUP" ]] && rm -f "$MCP_BACKUP"
 }
 
 restore_systemd_unit() {
