@@ -251,6 +251,39 @@ def test_install_reads_prev_app_before_deleting_old_app():
     assert text.index('PREV_APP="$(readlink') < text.index('rm -rf "$OLD_APP"')
 
 
+def test_install_rollback_after_two_version_fixtures(tmp_path):
+    """D5: состояние после двух установок: app-v1 -> app-v2, откат на v1."""
+    prefix = tmp_path / "conn"
+    (prefix / "app-v0.1.0").mkdir(parents=True)
+    (prefix / "app-v0.2.0").mkdir()
+    (prefix / "app").symlink_to(prefix / "app-v0.2.0")
+    (prefix / "app.prev").symlink_to(prefix / "app-v0.1.0")
+    result = _run(
+        INSTALL, ["--prefix", str(prefix), "--rollback"], _env(tmp_path)
+    )
+    assert result.returncode == 0, result.stderr
+    assert (prefix / "app").resolve() == (prefix / "app-v0.1.0").resolve()
+
+
+def test_install_rollback_refuses_when_previous_is_current(tmp_path):
+    """D5: app.prev на ту же версию — честный отказ, а не «успешный» no-op."""
+    prefix = tmp_path / "conn"
+    (prefix / "app-v1").mkdir(parents=True)
+    (prefix / "app").symlink_to(prefix / "app-v1")
+    (prefix / "app.prev").symlink_to(prefix / "app-v1")
+    result = _run(
+        INSTALL, ["--prefix", str(prefix), "--rollback"], _env(tmp_path)
+    )
+    assert result.returncode != 0
+    assert "некуда" in result.stderr
+
+
+def test_reinstall_same_version_keeps_distinct_app_prev():
+    """D5: переустановка той же версии не перезаписывает app.prev собой."""
+    text = INSTALL.read_text(encoding="utf-8")
+    assert '"$PREV_APP" != "$APP_DIR"' in text
+
+
 # ------------------------------------------------- D6: --purge не удаляет HOME
 
 def test_uninstall_refuses_home_with_dot(tmp_path):

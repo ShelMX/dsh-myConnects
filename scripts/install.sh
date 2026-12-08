@@ -80,6 +80,9 @@ if ((ROLLBACK)); then
     fail "нет $PREFIX/app.prev — откатывать некуда"
   fi
   [[ -d "$target" ]] || fail "app.prev указывает на отсутствующий $target"
+  current="$(readlink "$PREFIX/app" 2>/dev/null || true)"
+  [[ "$target" != "$current" ]] \
+    || fail "откатываться некуда: предыдущая версия совпадает с текущей ($target)"
   ln -sfn "$target" "$PREFIX/app" || fail "не удалось вернуть симлинк $PREFIX/app"
   echo "rollback: $PREFIX/app -> $target (службу перезапустите вручную)"
   exit 0
@@ -371,7 +374,11 @@ TMP_APP=""
 [[ -n "$OLD_APP" ]] && rm -rf "$OLD_APP"
 
 ln -sfn "$APP_DIR" "$PREFIX/app" || fail "не удалось обновить симлинк $PREFIX/app"
-[[ -n "$PREV_APP" ]] && ln -sfn "$PREV_APP" "$PREFIX/app.prev"
+# D5: при переустановке той же версии PREV_APP == APP_DIR; не затираем более
+# старый app.prev — иначе откат после такой переустановки становится no-op.
+if [[ -n "$PREV_APP" && "$PREV_APP" != "$APP_DIR" ]]; then
+  ln -sfn "$PREV_APP" "$PREFIX/app.prev"
+fi
 
 rollback_app() {
   if [[ -n "${PREV_APP:-}" ]]; then
