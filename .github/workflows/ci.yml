@@ -30,6 +30,10 @@ jobs:
           done
 
   macos:
+    # macOS-минуты на бесплатном плане кончаются первыми, и прогон целиком
+    # уходил в cancelled, хотя linux-задание было зелёным. Держим macos как
+    # ручную проверку: он повторяет то, что и так гоняется локально.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4

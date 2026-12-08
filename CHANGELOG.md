@@ -3,6 +3,16 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.2] — 2026-12-08
+
+Номер: patch — прогон объявлялся проваленным, хотя linux-задание было зелёным;
+macos-задание теперь запускается вручную.
+
+### Changed
+- `.github/workflows/ci.yml`: `macos` остаётся только по `workflow_dispatch`. На бесплатном
+  плане macOS-минуты кончились, задание мгновенно уходило в `cancelled`, и весь прогон
+  считался проваленным при зелёном Linux. macOS локально гоняется тем же `pytest`.
+
 ## [0.10.1] — 2026-12-08
 
 Номер: patch — на чистой базе установка не давала добавить подключение, а `migrate`
