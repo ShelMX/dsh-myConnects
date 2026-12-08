@@ -40,6 +40,35 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   а не падает: релиз правят, а не плодят.
 - `--repo owner/name` необязателен: без него берётся из `origin`.
 
+## [0.10.0] — 2026-12-08
+
+Номер: minor — коннектор впервые ставится на macOS и на Linux одной командой, появился
+единый источник путей/портов и живая установка вместо фиктивной.
+
+### Added
+- `server/config.py` — `CONN_HOME`, `CONN_API_PORT`, `CONN_STORE`, путь к ключу,
+  `CONN_CA_BUNDLE`, `CONN_SOCKS`; порядок env → `~/.dsh/conn/conn.json` → умолчание.
+- `connctl.py init` — создаёт `CONN_HOME` 0700, `master.key` и `api-token` 0600,
+  проверяет склад; `migrate` применяет `server/schema/conn.sql`, если он есть.
+- `scripts/install.sh` — ветка Darwin/Linux, `--dry-run`, `--prefix`, `--profile`,
+  атомарная раскладка `app-v<версия>` + симлинк, откат на предыдущую версию.
+- Два LaunchAgent (`server/launchd/*.plist.in`) с обёртками, которые считают 503
+  живой службой, а занятый порт — «уже запущено»; `scripts/uninstall.sh`.
+- CI-матрица `ubuntu-latest` + `macos-14`, `plutil -lint` только на macOS.
+- `docs/ENVIRONMENTS.md` — ОС, пути, порты, переменные, миграция станции.
+
+### Changed
+- Импорты `psycopg2`, `cryptography`, `yaml` — ленивые: `import connctl` работает без
+  них, а отсутствие зависимости печатает одну строку вместо traceback.
+- `server/conn-api.service` стал шаблоном с плейсхолдерами; рендер проверяется до
+  перезапуска службы.
+- `scripts/verify.sh` шлёт `x-conn-token`, разбирает `providers` как список, не требует node.
+- README/AGENTS/OPERATIONS: убраны команды, которых нет (`export/import/logs/stats/set`),
+  `server/venv` → `$CONN_HOME/venv`, порт MCP 8090, профиль `desktop` на macOS.
+
+### Fixed
+- `send_action` коды MAX, `--purge` не может удалить `~/.dsh`, откат plist на macOS.
+
 ## [Unreleased]
 
 ### Added
