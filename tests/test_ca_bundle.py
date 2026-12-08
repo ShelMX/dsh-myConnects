@@ -39,6 +39,9 @@ def test_installer_builds_bundle_and_registers_it():
     assert 'ca-bundle.pem' in text
     assert "caBundle" in text, "путь бандла должен попадать в conn.json"
     assert re.search(r"^install_ca_bundle$", text, re.M), "шаг должен вызываться при установке"
+    # Каталог сертификатов в собранном приложении — server/certs, а не certs:
+    # ошибка в этом пути уже стоила часа диагностики (бандл собирался без корня).
+    assert '"$APP_DIR"/server/certs/*.pem' in text
 
 
 def test_system_bundle_path_is_chosen_per_os():

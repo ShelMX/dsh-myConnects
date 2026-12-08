@@ -3,6 +3,17 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.4] — 2026-12-08
+
+Номер: patch — бандл собирался без корня Минцифры, потому что каталог сертификатов
+в собранном приложении лежит в `server/certs`, а установщик смотрел в `certs`.
+
+### Fixed
+- `install.sh`: путь `"$APP_DIR"/server/certs/*.pem`. Проверка после установки:
+  `curl --cacert ~/.dsh/conn/ca-bundle.pem https://platform-api2.max.ru/me` доходит до API
+  (`HTTP 401` без токена), а не падает `(60)`.
+- `tests/test_ca_bundle.py` фиксирует именно этот путь — ошибка стоила часа диагностики.
+
 ## [0.10.3] — 2026-12-08
 
 Номер: patch — проверка MAX на маке падала на сертификате, хотя сеть и ключ были в порядке.

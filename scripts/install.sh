@@ -551,7 +551,7 @@ install_ca_bundle() {
     [[ -f "$system_bundle" ]] && cat "$system_bundle"
     echo
     echo "# Сертификаты коннектора (репозиторий: server/certs)"
-    for cert in "$APP_DIR"/certs/*.pem; do
+    for cert in "$APP_DIR"/server/certs/*.pem; do
       [[ -f "$cert" ]] && cat "$cert" && echo
     done
   } > "$out"
