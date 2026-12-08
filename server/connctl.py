@@ -731,6 +731,15 @@ def cmd_add(cur, args) -> int:
     audit(cur, "connection.add", new_id, {"provider": args.provider, "label": args.label, "fields": fields})
     print(f"добавлено: {new_id}  {args.provider}:{args.label}")
     print("поля секретов: " + ", ".join(fields or []))
+    # Тот же бот мог быть заведён раньше: сверяйте get_me, а не имя переменной.
+    cur.execute(
+        "select label from conn.connections where provider = %s and id <> %s order by label",
+        (args.provider, new_id),
+    )
+    others = [str(row[0]) for row in cur.fetchall()]
+    if others:
+        print("уже есть этот провайдер: " + ", ".join(others))
+        print("сверьте, что это другой бот: connctl invoke <метка> get_me")
     return 0
 
 
