@@ -35,7 +35,7 @@ part of the schema step, not of this one.
 ## Step 3. Install the panel
 
 ```bash
-dsh plugin --profile web add ./panel/connectors-panel
+dsh plugin --profile desktop add ./panel/connectors-panel   # Linux: --profile web
 ```
 
 The plugin registers `sidebar.footer.action` (registry page) and a composer pill
@@ -68,9 +68,9 @@ Expected: `health ok`, provider count printed (the catalogue is filled by
 
 ## Boundaries
 
-- Never print a secret: `connctl.py show` prints field names and state, values only
-  with `--reveal` which the agent must not use.
+- Never print a secret: `connctl.py show` prints field names and state; plaintext
+  values are not printed by the CLI at all.
 - Never edit `conn.connections` rows by hand; the ciphertext format is versioned.
-- Never expose `8010`/`8011` outside localhost; tunnels are the only door.
+- Never expose `8010`/`8090` outside localhost; tunnels are the only door.
 - Do not restart the DSH desktop application to fix the panel; restart the web
   server that hosts it.

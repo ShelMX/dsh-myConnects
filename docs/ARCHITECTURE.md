@@ -72,7 +72,7 @@ cannot be replayed elsewhere.
 
 ## MCP
 
-`127.0.0.1:8011`, one bearer per client, allowlist of tools per client, every call
+`127.0.0.1:8090`, one bearer per client, allowlist of tools per client, every call
 journaled. Tools: `conn_list`, `conn_describe`, `conn_call`, `conn_approve`,
 `conn_job_status`, `conn_cancel`.
 

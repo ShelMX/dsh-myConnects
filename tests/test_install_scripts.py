@@ -233,6 +233,43 @@ def test_install_systemd_renders_and_checks_before_restart():
     assert "dsh-conn.service.new" in block
 
 
+def _function_block(script: Path, name: str) -> str:
+    text = script.read_text(encoding="utf-8")
+    start = text.index(f"{name}() {{")
+    return text[start:text.index("\n}\n", start) + 3]
+
+
+def test_restore_systemd_unit_restores_backup_behavior(tmp_path):
+    """N3: не «строка есть», а реальный откат юнита из бэкапа."""
+    unit = tmp_path / "dsh-conn.service"
+    unit.write_text("NEW", encoding="utf-8")
+    backup = tmp_path / "dsh-conn.service.bak"
+    backup.write_text("OLD", encoding="utf-8")
+    log = tmp_path / "systemctl.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    systemctl = bin_dir / "systemctl"
+    systemctl.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n', encoding="utf-8")
+    systemctl.chmod(0o755)
+    script = f"""set -u
+UNIT={unit}
+UNIT_BACKUP={backup}
+{_function_block(INSTALL, "restore_systemd_unit")}
+restore_systemd_unit
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert unit.read_text(encoding="utf-8") == "OLD"
+    assert "daemon-reload" in log.read_text(encoding="utf-8")
+    assert "restart dsh-conn.service" in log.read_text(encoding="utf-8")
+
+
 # ------------------------------------------------- D5: откат и повторная установка
 
 def test_install_rollback_restores_previous_app(tmp_path):
@@ -390,9 +427,27 @@ def test_uninstall_refuses_purge_of_unrelated_tmp_path(tmp_path):
 
 def test_install_chmods_only_directories_it_creates():
     text = INSTALL.read_text(encoding="utf-8")
-    assert text.index('if [[ ! -d "$PREFIX" ]]') < text.index('chmod 700 "$PREFIX"')
-    assert text.index('if [[ ! -d "$LOG_DIR" ]]') < text.index('chmod 700 "$LOG_DIR"')
+    for var in ("PREFIX", "LOG_DIR"):
+        marker = f'if [[ ! -d "${var}" ]]'
+        start = text.index(marker)
+        block = text[start:text.index("\nfi\n", start) + 4]
+        assert f'chmod 700 "${var}"' in block, var
+        assert text.count(f'chmod 700 "${var}"') == 1, var
     assert 'chmod 755 "$LOG_DIR"' not in text
+
+
+def test_docs_no_reveal_and_real_mcp_port():
+    """N3: доки не обещают несуществующий --reveal и не дают порт 8011."""
+    for path in (
+        ROOT / "AGENTS.md",
+        ROOT / "docs" / "ARCHITECTURE.md",
+        ROOT / "SECURITY.md",
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "--reveal" not in text, path
+        assert "8011" not in text, path
+        assert "api.token" not in text, path
+    assert "dsh plugin --profile desktop add" in (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
 
 # ------------------------------------------------- D7: токен не в argv
@@ -447,16 +502,57 @@ def test_install_and_wrapper_use_curl_stdin_config():
 
 # ------------------------------------------------- D9: node не обязателен
 
-def test_verify_checks_node_only_when_present():
-    text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
-    assert "command -v node" in text
-    assert "node --check" in text
+def test_verify_checks_node_only_when_present(tmp_path):
+    """N3: поведение — без node в PATH verify всё равно проходит."""
+    import http.server  # noqa: F401  (проверка не должна требовать сеть)
+    import socket
+
+    home = tmp_path / "home"
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    (conn / "api-token").write_text("tok-node\n", encoding="utf-8")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    (conn / "conn.json").write_text(f'{{"apiPort": {port}}}\n', encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text(
+        '#!/bin/sh\n'
+        'for a in "$@"; do\n'
+        '  case "$a" in\n'
+        '    */health) exit 0 ;;\n'
+        '    */providers) printf \'{"providers":[{"code":"x"}]}\' ;;\n'
+        '  esac\n'
+        'done\nexit 0\n',
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    path = f"{bin_dir}:/bin:/usr/bin"
+    assert subprocess.run(["bash", "-c", "command -v node"], env={"PATH": path}).returncode != 0
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "verify.sh")],
+        cwd=ROOT,
+        env={**_env(home), "PATH": path},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "node нет" in result.stderr or "node нет" in result.stdout
 
 
 def test_service_wants_network_online():
-    unit = (ROOT / "server" / "conn-api.service").read_text(encoding="utf-8")
-    assert "Wants=network-online.target" in unit
-    assert "After=network-online.target" in unit
+    """N3: `Wants=` именно в [Unit]; перенос в [Service] systemd игнорирует."""
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.read(ROOT / "server" / "conn-api.service", encoding="utf-8")
+    assert parser.has_section("Unit")
+    assert "network-online.target" in parser["Unit"].get("Wants", "")
+    assert "network-online.target" in parser["Unit"].get("After", "")
+    assert "network-online.target" not in parser["Service"].get("Wants", "")
 
 
 def test_uninstall_normalizes_nonexistent_path_with_dotdot(tmp_path):
