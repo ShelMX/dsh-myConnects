@@ -60,7 +60,13 @@ PREFIX="${PREFIX%/}"
 # `..`, и `rm -rf` уходил выше каталога установки.
 normalize_path() {
   local path="$1"
-  if command -v realpath >/dev/null 2>&1 && [[ -e "$path" ]]; then
+  # realpath на macOS падает на несуществующем пути, а `foo/..` без foo
+  # разбирается вручную неверно. Python разрешает и то, и другое.
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$path"
+    return 0
+  fi
+  if command -v realpath >/dev/null 2>&1; then
     realpath "$path"
     return 0
   fi

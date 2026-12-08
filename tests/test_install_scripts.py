@@ -353,3 +353,13 @@ def test_service_wants_network_online():
     unit = (ROOT / "server" / "conn-api.service").read_text(encoding="utf-8")
     assert "Wants=network-online.target" in unit
     assert "After=network-online.target" in unit
+
+
+def test_uninstall_normalizes_nonexistent_path_with_dotdot(tmp_path):
+    # `$HOME/foo/..` = HOME, но foo не существует: строковая проверка пропускала.
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", f"{tmp_path}/foo/.."],
+        _env(tmp_path),
+    )
+    assert result.returncode != 0, result.stdout
