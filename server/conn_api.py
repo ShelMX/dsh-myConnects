@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 from urllib.parse import parse_qs, urlsplit
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,18 +41,8 @@ FIELD_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
 
 
 def token() -> str:
-    path = config.token_file()
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(path.parent, 0o700)
-        except OSError:
-            pass
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(secrets.token_urlsafe(32))
-        os.chmod(path, 0o600)
-    return path.read_text(encoding="utf-8").strip()
+    # Один источник с `init`: токен создаёт connctl, иначе панель и CLI расходятся.
+    return connctl.write_api_token().read_text(encoding="utf-8").strip()
 
 
 def providers(cur) -> list[dict]:

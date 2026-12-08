@@ -6,7 +6,7 @@ Read [README.md](README.md) and `docs/ARCHITECTURE.md` before changing anything.
 ## Step 1. Check correspondence
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8010/health
+curl -s -o /dev/null -w '%{http_code}\n' -H "x-conn-token: $(cat ~/.dsh/conn/api-token)" http://127.0.0.1:8010/health
 docker ps --filter name=supabase-db --format '{{.Names}} {{.Status}}'
 python3 server/connctl.py providers | head -5
 ```
@@ -15,17 +15,21 @@ python3 server/connctl.py providers | head -5
   second instance on the same port.
 - No `supabase-db` means the database is missing: install `ShelMX/dsh-mySupabase`
   first, then come back.
-- A non-empty provider list means migrations were applied; an empty list with a
-  healthy service means `connctl.py init` was not run.
+- A non-empty provider list means the catalogue is seeded; an empty list with a
+  healthy service means the schema step (`migrate`) has not been run yet.
+  `/health` alone does not prove the store: `connctl.py init` checks it with `select 1`.
 
-## Step 2. Port the code (optional)
+## Step 2. Store and key
 
 ```bash
-python3 server/connctl.py export > /tmp/conn.json     # refs + field names, no values
-python3 server/connctl.py import --file /tmp/conn.json
+python3 server/connctl.py init       # CONN_HOME, master.key, api-token, `select 1`
+python3 server/connctl.py migrate    # applies server/schema/conn.sql idempotently
 ```
 
-Import adds only refs that do not exist; it never overwrites a secret.
+`init` creates the artifacts before it touches the store, so a missing DSN still
+leaves a valid key and token. While `server/schema/conn.sql` is absent from the
+repository, `migrate` refuses with a clear message (no traceback) — that file is
+part of the schema step, not of this one.
 
 ## Step 3. Install the panel
 
@@ -40,16 +44,17 @@ refresh is not enough for host-side routes.
 ## Step 4. Dependencies (optional)
 
 `scripts/install.sh` creates `server/venv` with `cryptography` and
-`psycopg[binary]`. Node is not needed: the panel is plain ESM.
+`psycopg2-binary`. Node is not needed: the panel is plain ESM.
 
 ## Step 5. Configure and verify
 
 ```bash
-python3 server/connctl.py init            # key file + provider catalogue
+python3 server/connctl.py init            # key, token, store check (`store: pg ok`)
 ./scripts/verify.sh                       # health, providers, one live check
 ```
 
-Expected: `health ok`, `providers >= 10`, `checks: <provider> ok`.
+Expected: `health ok`, provider count printed (the catalogue is filled by
+`migrate`; zero until that step lands), `checks: <provider> ok` when a connection exists.
 
 ## Upgrading
 

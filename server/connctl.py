@@ -128,6 +128,27 @@ def _write_key_file(path: Path, key: bytes) -> None:
     os.chmod(path, 0o600)
 
 
+def write_api_token() -> Path:
+    """Токен панели: создаёт `$CONN_HOME/api-token` (0600), существующий не трогает.
+
+    Один источник и для `init`, и для `conn_api.py`: иначе токен панели и токен,
+    который напечатал `init`, расходятся.
+    """
+    path = config.token_file()
+    if path.exists():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(pysecrets.token_urlsafe(32))
+    os.chmod(path, 0o600)
+    return path
+
+
 def encrypt(plain: str) -> str:
     aes = _aesgcm()(master_key())
     nonce = pysecrets.token_bytes(12)
@@ -170,12 +191,15 @@ def dsn() -> str:
 
 
 def db():
+    # Сначала проверяем настройку, потом зависимость: без CONN_DSN полезнее
+    # сказать «нет DSN», чем «нет psycopg2» — чинить всё равно DSN.
+    conninfo = dsn()
     try:
         import psycopg2
     except ModuleNotFoundError:
         raise SystemExit("нужен psycopg2 — установите psycopg2-binary (склад postgres)")
     try:
-        conn = psycopg2.connect(dsn())
+        conn = psycopg2.connect(conninfo)
     except psycopg2.Error as exc:
         raise SystemExit(f"склад pg недоступен: {str(exc).strip().splitlines()[0]}")
     conn.autocommit = True
@@ -1559,9 +1583,173 @@ def cmd_release(cur, args) -> int:
     return 1
 
 
+# ------------------------------------------------------------- установка
+
+def split_sql(text: str) -> list[str]:
+    """Режет SQL на операторы по `;`, не трогая литералы, комментарии и `$$`-тела.
+
+    Схема появится в репозитории позже (C6); `text.split(';')` сломал бы функции
+    `language plpgsql`, поэтому разбор идёт посимвольно с учётом кавычек.
+    """
+    statements: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None  # "'", '"' или dollar-тег вроде "$$"
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if quote.startswith("$"):
+                if text.startswith(quote, i):
+                    buf.append(quote)
+                    i += len(quote)
+                    quote = None
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            buf.append(ch)
+            if ch == quote:
+                if i + 1 < n and text[i + 1] == quote:  # '' и "" — экранированная кавычка
+                    buf.append(quote)
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if text.startswith("--", i):
+            end = text.find("\n", i)
+            if end == -1:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:end + 1])
+                i = end + 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                buf.append(text[i:])
+                i = n
+            else:
+                buf.append(text[i:end + 2])
+                i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "$":
+            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", text[i:])
+            if match:
+                quote = match.group(0)
+                buf.append(quote)
+                i += len(quote)
+                continue
+        if ch == ";":
+            statement = "".join(buf).strip()
+            if statement:
+                statements.append(statement)
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+def cmd_init(args) -> int:
+    """Создаёт `CONN_HOME`, ключ и токен, затем проверяет склад (`select 1`).
+
+    Порядок намеренный: если склад недоступен, артефакты уже на месте — человеку
+    не нужно чинить DSN, чтобы получить ключ. Каталог провайдеров здесь не
+    заполняется: это шаг C6, а не установка.
+    """
+    home = config.home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        os.chmod(home, 0o700)
+    except OSError as exc:
+        raise SystemExit(f"не удалось подготовить {home}: {exc}")
+
+    master_key()
+    token_path = write_api_token()
+    print(f"CONN_HOME: {home}")
+    print(f"ключ: {config.master_key_file()}")
+    print(f"токен: {token_path}")
+
+    if config.store() == "file":
+        raise SystemExit(
+            "склад file ещё не реализован (шаг C4) — init пока проверяет только postgres; "
+            "артефакты ключа и токена уже созданы"
+        )
+
+    conn = db()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("select 1")
+            cur.fetchone()
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    print("store: pg ok")
+    print("каталог провайдеров не заполняется здесь: это шаг C6")
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    """Идемпотентно применяет `server/schema/conn.sql`; без файла — отказ, не стек."""
+    schema = config.schema_file()
+    if not schema.exists():
+        raise SystemExit(
+            f"нет схемы {schema}: migrate применяет `server/schema/conn.sql`; "
+            "в репозитории этого файла пока нет (шаг C6) — положите его и повторите"
+        )
+    try:
+        text = schema.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"не читается схема {schema}: {exc}")
+    statements = split_sql(text)
+    if not statements:
+        raise SystemExit(f"схема {schema} пуста — применять нечего")
+
+    conn = db()
+    try:
+        cur = conn.cursor()
+        try:
+            for statement in statements:
+                cur.execute(statement)
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+    print(f"migrate: применено операторов {len(statements)} из {schema}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser(
+        "init",
+        help="создать CONN_HOME, ключ, токен и проверить склад",
+        description="Создаёт CONN_HOME (0700), master.key (0600) и api-token (0600), "
+                    "затем проверяет склад запросом select 1 (нужен CONN_DSN).",
+    )
+    p.set_defaults(fn=cmd_init, needs_db=False)
+    p = sub.add_parser(
+        "migrate",
+        help="применить server/schema/conn.sql (идемпотентно)",
+        description="Идемпотентно применяет server/schema/conn.sql; без файла схемы "
+                    "отказывает одной строкой, без стека.",
+    )
+    p.set_defaults(fn=cmd_migrate, needs_db=False)
 
     p = sub.add_parser("providers")
     p.add_argument("--long", action="store_true", help="печатать ссылки поддержки целиком")
@@ -1650,6 +1838,8 @@ def main() -> int:
     p = sub.add_parser("rm"); p.add_argument("ref"); p.set_defaults(fn=cmd_rm)
 
     args = parser.parse_args()
+    if not getattr(args, "needs_db", True):
+        return args.fn(args)
     conn = db()
     with conn.cursor() as cur:
         return args.fn(cur, args)

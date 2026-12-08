@@ -8,7 +8,7 @@ if [[ ! -f server/connctl.py ]]; then echo "нет server/connctl.py" >&2; exit 
 echo "== venv"
 python3 -m venv server/venv
 server/venv/bin/pip -q install --upgrade pip
-server/venv/bin/pip -q install cryptography 'psycopg[binary]'
+server/venv/bin/pip -q install cryptography psycopg2-binary
 
 echo "== key + catalogue"
 server/venv/bin/python server/connctl.py init
