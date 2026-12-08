@@ -38,21 +38,19 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import config
+
 # Необязательные зависимости (psycopg2, cryptography, PyYAML) импортируются
 # внутри функций: `connctl --help` и `import connctl` работают на машине без них,
 # а вызов подсказывает одну строку «нужен X» вместо стека.
 
-CREDS = Path.home() / ".dsh" / ".credentials.yaml"
-SUPABASE_ENV = Path("/home/user/supabase-docker/supabase/docker/.env")
-SOCKS = "127.0.0.1:1080"
 CURL_TIMEOUT = 12
 SMTP_TIMEOUT = 12
 
 # Российские сервисы (MAX, Яндекс, ВК) подписываются корнем Минцифры, которого нет в
 # системном хранилище Debian. Без него curl падает на проверке цепочки, и проверка
 # токена выглядит как «сеть», а не как «401». Файл собирает deploy.sh: системный
-# бандл + Russian Trusted Root CA.
-CA_BUNDLE = Path(__file__).resolve().parent / "ca-bundle.pem"
+# бандл + Russian Trusted Root CA; путь задаёт `config.ca_bundle()`.
 
 
 # ---------------------------------------------------------------- ключ и шифр
@@ -67,25 +65,67 @@ def _aesgcm():
 
 
 def master_key() -> bytes:
-    """Ключ из refs; при первом запуске создаётся и записывается туда же."""
-    data = {}
-    if CREDS.exists():
-        try:
-            import yaml
-        except ModuleNotFoundError:
-            raise SystemExit("нужен PyYAML — установите PyYAML (чтение ~/.dsh/.credentials.yaml)")
-        data = yaml.safe_load(CREDS.read_text(encoding="utf-8")) or {}
-    refs = data.setdefault("refs", {})
-    key_b64 = refs.get("CONNECTORS_MASTER_KEY")
-    if not key_b64:
-        import yaml
+    """Ключ: CONN_MASTER_KEY → master.key → старые refs → новый master.key.
 
-        key_b64 = base64.b64encode(pysecrets.token_bytes(32)).decode()
-        refs["CONNECTORS_MASTER_KEY"] = key_b64
-        CREDS.parent.mkdir(parents=True, exist_ok=True)
-        CREDS.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        os.chmod(CREDS, 0o600)
-    return base64.b64decode(key_b64)
+    Старый `~/.dsh/.credentials.yaml` читается, но не переписывается (§4.5): ключ
+    копируется в `$CONN_HOME/master.key`, и дальше источник — только новый файл.
+    """
+    env = os.environ.get("CONN_MASTER_KEY")
+    if env:
+        try:
+            return base64.b64decode(env)
+        except ValueError:
+            raise SystemExit("CONN_MASTER_KEY не base64 — нужен 32-байтный ключ в base64")
+
+    path = config.master_key_file()
+    if path.exists():
+        raw = path.read_text(encoding="utf-8").strip()
+        if raw:
+            try:
+                return base64.b64decode(raw)
+            except ValueError:
+                raise SystemExit(f"сломан ключ {path}: ожидался base64")
+
+    legacy = _legacy_master_key()
+    if legacy is not None:
+        _write_key_file(path, legacy)
+        return legacy
+
+    key = pysecrets.token_bytes(32)
+    _write_key_file(path, key)
+    return key
+
+
+def _legacy_master_key() -> bytes | None:
+    """Старый дом ключа: `~/.dsh/.credentials.yaml:refs.CONNECTORS_MASTER_KEY`."""
+    path = config.legacy_credentials_file()
+    if not path.exists():
+        return None
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        raise SystemExit("нужен PyYAML — установите PyYAML (чтение старого ~/.dsh/.credentials.yaml)")
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    key_b64 = (data.get("refs") or {}).get("CONNECTORS_MASTER_KEY")
+    if not key_b64:
+        return None
+    try:
+        return base64.b64decode(key_b64)
+    except ValueError:
+        raise SystemExit(f"сломан ключ в {path}: refs.CONNECTORS_MASTER_KEY не base64")
+
+
+def _write_key_file(path: Path, key: bytes) -> None:
+    """Пишет ключ ровно с правами 0600 (файл создаётся уже с ними, не после chmod)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(base64.b64encode(key).decode() + "\n")
+    os.chmod(path, 0o600)
 
 
 def encrypt(plain: str) -> str:
@@ -112,14 +152,17 @@ def dsn() -> str:
     if os.environ.get("CONN_DSN"):
         return os.environ["CONN_DSN"]
     password = None
-    if SUPABASE_ENV.exists():
-        for line in SUPABASE_ENV.read_text(encoding="utf-8").splitlines():
+    env_path = config.supabase_env()
+    if env_path is not None:
+        if not env_path.exists():
+            raise SystemExit(f"CONN_SUPABASE_ENV указывает на несуществующий файл {env_path}")
+        for line in env_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("POSTGRES_PASSWORD="):
                 password = line.split("=", 1)[1].strip()
     if not password:
         raise SystemExit(
-            "нет пароля Postgres: задайте CONN_DSN или убедитесь, что "
-            f"{SUPABASE_ENV} содержит POSTGRES_PASSWORD"
+            "нет CONN_DSN: задайте CONN_DSN (postgresql://…) или CONN_SUPABASE_ENV "
+            "(файл .env Supabase-стека с POSTGRES_PASSWORD)"
         )
     # 5433 — Supavisor: он требует арендатора в имени пользователя (`postgres.rtx`),
     # иначе отвечает «no tenant identifier provided» и это выглядит как падение базы.
@@ -230,10 +273,10 @@ def http_check(provider: str, conn: dict, values: dict[str, str]) -> tuple[bool,
     if "{" in url:
         return False, "нет секрета для проверки", None
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT)]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     if conn["transport"] == "vps":
-        cmd += ["--socks5-hostname", SOCKS]
+        cmd += ["--socks5-hostname", config.socks()]
     header = spec.get("header")
     if header:
         name, template = header
@@ -322,8 +365,8 @@ def yandex_mail_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     if token and login:
         cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
                "-H", f"Authorization: OAuth {token}", "https://login.yandex.ru/info?format=json"]
-        if CA_BUNDLE.exists():
-            cmd += ["--cacert", str(CA_BUNDLE)]
+        if config.ca_bundle().exists():
+            cmd += ["--cacert", str(config.ca_bundle())]
         probe = subprocess.run(cmd, capture_output=True, text=True)
         if (probe.stdout or "").strip() not in ("200",):
             return False, f"OAuth-токен не принят Яндексом (HTTP {(probe.stdout or '').strip()})", None
@@ -382,8 +425,8 @@ def yandex_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     if not token:
         return False, "нет секретов: OAUTH_TOKEN", None
     cmd = ["curl", "-sS", "-w", "\n%{http_code}", "-m", str(CURL_TIMEOUT)]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     cmd += ["-H", f"Authorization: OAuth {token}", "https://login.yandex.ru/info?format=json"]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -413,8 +456,8 @@ def yandex_search_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-X", "POST", "-H", f"Authorization: Api-Key {key}", "-H", "content-type: application/json",
            "-d", payload, "https://searchapi.api.cloud.yandex.net/v2/web/search"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -433,8 +476,8 @@ def travelpayouts_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-H", f"X-Access-Token: {token}",
            "https://api.travelpayouts.com/v1/city-directions?origin=MOW&currency=rub"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -452,8 +495,8 @@ def vk_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
         return False, "нет секретов: ACCESS_TOKEN", None
     cmd = ["curl", "-sS", "-m", str(CURL_TIMEOUT),
            "https://api.vk.com/method/users.get?access_token=" + token + "&v=5.199"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -473,8 +516,8 @@ def yandex_disk_check(values: dict[str, str]) -> tuple[bool, str, int | None]:
         return False, "нет секретов: OAUTH_TOKEN", None
     cmd = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-m", str(CURL_TIMEOUT),
            "-H", f"Authorization: OAuth {token}", "https://cloud-api.yandex.net/v1/disk/"]
-    if CA_BUNDLE.exists():
-        cmd += ["--cacert", str(CA_BUNDLE)]
+    if config.ca_bundle().exists():
+        cmd += ["--cacert", str(config.ca_bundle())]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         return False, f"сеть: {proc.stderr.strip()[:120]}", None
@@ -713,7 +756,7 @@ def cmd_transport(cur, args) -> int:
     conn = resolve(cur, args.ref)
     cur.execute("update conn.connections set transport = %s, updated_at = now() where id = %s", (args.kind, conn["id"]))
     audit(cur, "connection.transport", conn["id"], {"transport": args.kind})
-    print(f"транспорт: {args.kind}" + ("  (через SOCKS5 " + SOCKS + ")" if args.kind == "vps" else ""))
+    print(f"транспорт: {args.kind}" + ("  (через config.socks()5 " + config.socks() + ")" if args.kind == "vps" else ""))
     return 0
 
 
@@ -790,12 +833,9 @@ def cmd_rm(cur, args) -> int:
 
 # ------------------------------------------------------------------ вызовы
 
-CAFILE = "/home/user/conn/russian_trusted_root_ca.pem"
-
-
 def ssl_context(cafile: str | None = None):
     """Контекст с корневым сертификатом Минцифры: platform-api2.max.ru без него не проверяется."""
-    path = cafile or CAFILE
+    path = cafile or str(config.ca_bundle())
     if os.path.exists(path):
         return ssl.create_default_context(cafile=path)
     return ssl.create_default_context()

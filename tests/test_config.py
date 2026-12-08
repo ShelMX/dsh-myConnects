@@ -1,0 +1,175 @@
+"""A2: `server/config.py` — один источник путей, порта и склада.
+
+Порядок разрешения: переменная окружения → `~/.dsh/conn/conn.json` → умолчание.
+Каждый тест доказывает чтение, а не наличие строки.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+import config
+
+
+@pytest.fixture
+def home(tmp_path):
+    monkeypatch_home = tmp_path / "home"
+    monkeypatch_home.mkdir()
+    return monkeypatch_home
+
+
+def _conn_home(home: Path) -> Path:
+    return home / ".dsh" / "conn"
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_home_defaults_under_dot_dsh(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_HOME", raising=False)
+    assert config.home() == home / ".dsh" / "conn"
+
+
+def test_home_env_override(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_HOME", str(home / "elsewhere"))
+    assert config.home() == home / "elsewhere"
+
+
+def test_api_port_default(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_API_PORT", raising=False)
+    assert config.api_port() == 8010
+
+
+def test_api_port_env_override(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_API_PORT", "8123")
+    assert config.api_port() == 8123
+
+
+def test_api_port_reads_conn_json_when_env_empty(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_API_PORT", raising=False)
+    _write_json(_conn_home(home) / "conn.json", {"apiPort": 8124})
+    assert config.api_port() == 8124
+
+
+def test_env_beats_conn_json(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_API_PORT", "8125")
+    _write_json(_conn_home(home) / "conn.json", {"apiPort": 8124})
+    assert config.api_port() == 8125
+
+
+def test_api_port_rejects_garbage(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_API_PORT", "не-число")
+    with pytest.raises(SystemExit) as exc:
+        config.api_port()
+    assert "CONN_API_PORT" in str(exc.value)
+    assert "Traceback" not in str(exc.value)
+
+
+def test_store_default_is_postgres(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_STORE", raising=False)
+    assert config.store() == "postgres"
+
+
+def test_store_env_file(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_STORE", "file")
+    assert config.store() == "file"
+
+
+def test_store_reads_conn_json(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_STORE", raising=False)
+    _write_json(_conn_home(home) / "conn.json", {"store": "file"})
+    assert config.store() == "file"
+
+
+def test_store_rejects_unknown_value(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_STORE", "sqlite")
+    with pytest.raises(SystemExit) as exc:
+        config.store()
+    assert "CONN_STORE" in str(exc.value)
+
+
+def test_master_key_file_default(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_MASTER_KEY_FILE", raising=False)
+    assert config.master_key_file() == _conn_home(home) / "master.key"
+
+
+def test_master_key_file_env_override(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_MASTER_KEY_FILE", str(home / "k" / "key"))
+    assert config.master_key_file() == home / "k" / "key"
+
+
+def test_token_file_default(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_HOME", raising=False)
+    assert config.token_file() == _conn_home(home) / "api-token"
+
+
+def test_ca_bundle_default_is_server_file(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_CA_BUNDLE", raising=False)
+    bundle = config.ca_bundle()
+    assert bundle.name == "ca-bundle.pem"
+    assert bundle.parent.name == "server"
+
+
+def test_ca_bundle_env_override(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_CA_BUNDLE", "/tmp/russian-root.pem")
+    assert config.ca_bundle() == Path("/tmp/russian-root.pem")
+
+
+def test_socks_default(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CONN_SOCKS", raising=False)
+    assert config.socks() == "127.0.0.1:1080"
+
+
+def test_socks_env_override(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CONN_SOCKS", "127.0.0.1:9050")
+    assert config.socks() == "127.0.0.1:9050"
+
+
+def test_broken_conn_json_is_one_line(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home))
+    path = _conn_home(home) / "conn.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{ не json", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        config.api_port()
+    assert "conn.json" in str(exc.value)
+    assert "Traceback" not in str(exc.value)
+
+
+def test_no_station_absolute_paths_in_server():
+    """A2 DoD: `grep -rn "/home/user" server/` пуст — весь каталог, не только .py."""
+    offenders = []
+    for path in sorted(Path(config.APP_ROOT).rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if "/home/user" in line:
+                offenders.append(f"{path.relative_to(config.APP_ROOT)}:{number}: {line.strip()}")
+    assert not offenders, offenders

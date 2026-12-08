@@ -15,7 +15,8 @@ server/venv/bin/python server/connctl.py init
 
 echo "== systemd"
 mkdir -p ~/.config/systemd/user
-cp server/conn-api.service ~/.config/systemd/user/dsh-conn.service
+ROOT="$(pwd)"
+sed "s|@APP_ROOT@|$ROOT|g" server/conn-api.service > ~/.config/systemd/user/dsh-conn.service
 systemctl --user daemon-reload
 systemctl --user enable --now dsh-conn
 

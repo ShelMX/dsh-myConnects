@@ -32,22 +32,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config  # noqa: E402
 import connctl  # noqa: E402
 
 HOST = "127.0.0.1"
-PORT = 8010
-TOKEN_FILE = Path.home() / ".dsh" / "conn" / "api-token"
 MAX_BODY = 65536
 CODE_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 FIELD_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
 
 
 def token() -> str:
-    if not TOKEN_FILE.exists():
-        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-        TOKEN_FILE.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-        os.chmod(TOKEN_FILE, 0o600)
-    return TOKEN_FILE.read_text(encoding="utf-8").strip()
+    path = config.token_file()
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(secrets.token_urlsafe(32))
+        os.chmod(path, 0o600)
+    return path.read_text(encoding="utf-8").strip()
 
 
 def providers(cur) -> list[dict]:
@@ -359,8 +365,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> int:
     token()  # создаём при первом старте
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"conn-api: http://{HOST}:{PORT}", flush=True)
+    port = config.api_port()
+    server = ThreadingHTTPServer((HOST, port), Handler)
+    print(f"conn-api: http://{HOST}:{port}", flush=True)
     server.serve_forever()
     return 0
 
