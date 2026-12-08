@@ -249,3 +249,43 @@ def test_install_rollback_restores_previous_app(tmp_path):
 def test_install_reads_prev_app_before_deleting_old_app():
     text = INSTALL.read_text(encoding="utf-8")
     assert text.index('PREV_APP="$(readlink') < text.index('rm -rf "$OLD_APP"')
+
+
+# ------------------------------------------------- D6: --purge не удаляет HOME
+
+def test_uninstall_refuses_home_with_dot(tmp_path):
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", f"{tmp_path}/."],
+        _env(tmp_path),
+    )
+    assert result.returncode != 0
+    assert "отказ" in result.stderr.lower() or "HOME" in result.stderr
+
+
+def test_uninstall_refuses_ancestor_of_home(tmp_path):
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", str(tmp_path.parent)],
+        _env(tmp_path),
+    )
+    assert result.returncode != 0
+    assert "предок" in result.stderr or "HOME" in result.stderr
+
+
+def test_uninstall_accepts_prefix_inside_home(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    result = _run(
+        UNINSTALL,
+        ["--dry-run", "--purge", "--prefix", str(home / ".dsh" / "conn")],
+        _env(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_install_chmods_only_directories_it_creates():
+    text = INSTALL.read_text(encoding="utf-8")
+    assert text.index('if [[ ! -d "$PREFIX" ]]') < text.index('chmod 700 "$PREFIX"')
+    assert text.index('if [[ ! -d "$LOG_DIR" ]]') < text.index('chmod 700 "$LOG_DIR"')
+    assert 'chmod 755 "$LOG_DIR"' not in text

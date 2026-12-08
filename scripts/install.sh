@@ -256,8 +256,8 @@ fi
 
 if [[ ! -d "$PREFIX" ]]; then
   mkdir -p "$PREFIX" 2>/dev/null || fail "не удалось создать $PREFIX"
+  chmod 700 "$PREFIX" 2>/dev/null || true
 fi
-chmod 700 "$PREFIX" 2>/dev/null || true
 
 # D1/D3: сервис получает DSN из файла 0600, а не из plist/юнита. Если нового
 # источника нет, существующий conn.env не трогаем — это путь обновления станции.
@@ -276,8 +276,10 @@ write_conn_env() {
 }
 write_conn_env
 
-mkdir -p "$LOG_DIR" 2>/dev/null || fail "не удалось создать $LOG_DIR"
-chmod 755 "$LOG_DIR" 2>/dev/null || true
+if [[ ! -d "$LOG_DIR" ]]; then
+  mkdir -p "$LOG_DIR" 2>/dev/null || fail "не удалось создать $LOG_DIR"
+  chmod 700 "$LOG_DIR" 2>/dev/null || true
+fi
 
 if [[ ! -f "$CONN_JSON" ]]; then
   printf '{\n  "apiPort": %s,\n  "mcpPort": %s,\n  "store": "%s"\n}\n' \

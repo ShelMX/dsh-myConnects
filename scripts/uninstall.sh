@@ -55,6 +55,29 @@ done
 [[ "$PREFIX" == /* ]] || fail "--prefix должен быть абсолютным путём: $PREFIX"
 PREFIX="${PREFIX%/}"
 [[ -n "$PREFIX" && "$PREFIX" != "/" ]] || fail "нельзя удалять корень: $PREFIX"
+
+# D6: нормализовать до проверки. Строковое сравнение пропускало `$HOME/.` и
+# `..`, и `rm -rf` уходил выше каталога установки.
+normalize_path() {
+  local path="$1"
+  if command -v realpath >/dev/null 2>&1 && [[ -e "$path" ]]; then
+    realpath "$path"
+    return 0
+  fi
+  local parent base
+  parent="$(dirname "$path")"
+  base="$(basename "$path")"
+  [[ -d "$parent" ]] && parent="$(cd "$parent" && pwd -P)"
+  printf '%s/%s\n' "${parent%/}" "$base"
+}
+PREFIX="$(normalize_path "$PREFIX")"
+HOME_REAL="$(normalize_path "$HOME")"
+case "$HOME_REAL" in
+  "$PREFIX"|"$PREFIX"/*)
+    fail "отказ: --prefix $PREFIX — это HOME или его предок; --purge не удаляет $HOME_REAL"
+    ;;
+esac
+[[ "$PREFIX" != "/" ]] || fail "нельзя удалять корень: $PREFIX"
 if [[ -z "$PROFILE" ]]; then
   if [[ "$OS" == "Darwin" ]]; then PROFILE=desktop; else PROFILE=web; fi
 fi
@@ -122,9 +145,6 @@ fi
 remove_panel
 
 if ((PURGE)); then
-  case "$PREFIX" in
-    "$HOME"|"$HOME/.dsh"|"/") fail "отказ: --purge не удаляет $PREFIX" ;;
-  esac
   if [[ -d "$PREFIX" ]]; then
     rm -rf -- "$PREFIX" || fail "не удалось удалить $PREFIX"
   fi
