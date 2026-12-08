@@ -4,11 +4,15 @@ After=network-online.target
 
 [Service]
 Type=simple
-# @APP_ROOT@ подставляет scripts/install.sh: корень, куда установлен код (клон).
+# @…@ подставляет scripts/install.sh: каталог установки и его симлинк app.
 Environment=HOME=%h
-WorkingDirectory=@APP_ROOT@
+Environment=CONN_HOME=@CONN_HOME@
+Environment=CONN_API_PORT=@API_PORT@
+WorkingDirectory=@APP@
 # Секреты берёт connctl: ключ шифрования и DSN читаются из окружения/файлов пользователя.
-ExecStart=@APP_ROOT@/server/venv/bin/python @APP_ROOT@/server/conn_api.py
+ExecStart=@VENV@/bin/python @APP@/server/conn_api.py
+StandardOutput=append:@LOG_DIR@/api.log
+StandardError=append:@LOG_DIR@/api.err.log
 Restart=always
 RestartSec=3
 

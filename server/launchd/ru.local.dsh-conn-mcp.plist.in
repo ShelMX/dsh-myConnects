@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Шаблон LaunchAgent для conn-mcp. @…@ подставляет scripts/install.sh.
+  /health у MCP публичный и содержит "tools"; обёртка выходит с 0, если сервис
+  уже отвечает, чтобы KeepAlive не перезапускал живой экземпляр.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ru.local.dsh-conn-mcp</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@APP@/scripts/launchd/conn-mcp-run.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@APP@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>@HOME@</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>CONN_HOME</key>
+		<string>@PREFIX@</string>
+		<key>CONN_STORE</key>
+		<string>postgres</string>
+		<key>CONN_MCP_PORT</key>
+		<string>@MCP_PORT@</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIR@/mcp.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIR@/mcp.err.log</string>
+</dict>
+</plist>

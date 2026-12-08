@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Шаблон LaunchAgent для conn-api. @…@ подставляет scripts/install.sh.
+  Секретов здесь нет: токен читается обёрткой из $CONN_HOME/api-token.
+  KeepAlive.SuccessfulExit=false — рестарт только при ненулевом коде выхода;
+  обёртка выходит с 0, если /health уже отвечает, поэтому цикла каждые 10 с нет.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ru.local.dsh-conn-api</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@APP@/scripts/launchd/conn-api-run.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@APP@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>@HOME@</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>CONN_HOME</key>
+		<string>@PREFIX@</string>
+		<key>CONN_STORE</key>
+		<string>postgres</string>
+		<key>CONN_API_PORT</key>
+		<string>@API_PORT@</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIR@/api.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIR@/api.err.log</string>
+</dict>
+</plist>

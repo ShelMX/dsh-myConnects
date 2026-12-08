@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "scripts" / "install.sh"
+UNINSTALL = ROOT / "scripts" / "uninstall.sh"
 
 
 def _env(home: Path, fake_uname: str | None = None, **extra: str) -> dict[str, str]:
@@ -142,3 +143,23 @@ def test_install_refuses_occupied_port_before_creating_prefix(tmp_path):
         assert str(port) in result.stderr
         assert result.stderr.strip().count("\n") == 0, result.stderr
         assert not prefix.exists()
+
+
+# ----------------------------------------------------------------- uninstall
+
+
+def test_uninstall_dry_run_keeps_data(tmp_path):
+    result = _run(UNINSTALL, ["--dry-run"], _env(tmp_path))
+    assert result.returncode == 0, result.stderr
+    output = result.stdout
+    assert "ru.local.dsh-conn-api" in output
+    assert "ru.local.dsh-conn-mcp" in output
+    assert "данные" in output.lower() or "keep" in output.lower()
+    assert not (tmp_path / ".dsh").exists()
+
+
+def test_uninstall_help_lists_purge(tmp_path):
+    result = _run(UNINSTALL, ["--help"], _env(tmp_path))
+    assert result.returncode == 0
+    assert "--purge" in result.stdout
+    assert "--profile" in result.stdout
