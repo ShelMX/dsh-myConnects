@@ -125,3 +125,11 @@ the manifests and migrations they depend on.
   this service needs. Install it first.
 - [ShelMX/dsh-myTimes](https://github.com/ShelMX/dsh-myTimes) — the daily digest
   plugin that consumes the Brevo and Gmail connections from this registry.
+
+## Если проверка падает `curl: (60)`
+
+MAX, VK и Яндекс подписаны корнем **Russian Trusted Root CA** (Минцифры), которого нет в
+хранилище macOS. `install.sh` собирает свой бандл (`~/.dsh/conn/ca-bundle.pem`) и прописывает
+его в `conn.json` → `caBundle`; подробности, проверки и порядок действий для сервера —
+[docs/CA-RUSSIAN-ROOT.md](docs/CA-RUSSIAN-ROOT.md).
+
