@@ -90,3 +90,21 @@ def test_cli_without_psycopg2_has_no_traceback(tmp_path):
     assert result.returncode != 0
     assert "нужен psycopg2" in output
     assert "Traceback" not in output
+
+
+def test_secret_checks_cryptography_before_store(monkeypatch):
+    """DoD A3: `connctl.py secret` без cryptography говорит «нужен cryptography», не стек.
+
+    Проверка идёт до `db()`: иначе первым всплыл бы psycopg2 или отсутствие DSN.
+    """
+    import pytest
+    import connctl
+
+    def blocked():
+        raise SystemExit("нужен cryptography — установите cryptography (шифрование секретов)")
+
+    monkeypatch.setattr(connctl, "_aesgcm", blocked)
+    monkeypatch.setattr(sys, "argv", ["connctl", "secret", "max:main", "MAX_TOKEN"])
+    with pytest.raises(SystemExit) as exc:
+        connctl.main()
+    assert "нужен cryptography" in str(exc.value)

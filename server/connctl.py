@@ -1840,6 +1840,10 @@ def main() -> int:
     args = parser.parse_args()
     if not getattr(args, "needs_db", True):
         return args.fn(args)
+    if args.cmd == "secret":
+        # Секрет шифруется: без cryptography сообщение обязано называть его, а не
+        # склад — DoD A3 проверяет именно эту строку.
+        _aesgcm()
     conn = db()
     with conn.cursor() as cur:
         return args.fn(cur, args)
