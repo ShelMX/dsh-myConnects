@@ -163,3 +163,46 @@ def test_uninstall_help_lists_purge(tmp_path):
     assert result.returncode == 0
     assert "--purge" in result.stdout
     assert "--profile" in result.stdout
+
+
+# ---------------------------------------------------- D1: 503 — внятная причина
+
+def test_install_reports_health_503_as_store_down(tmp_path):
+    """D1: служба жива, склад мёртв — установка говорит «store down», а не «15 с»."""
+    import http.server
+    import threading
+
+    class Health503(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"ok": false, "store": "down"}'
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Health503)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        prefix = tmp_path / "conn"
+        prefix.mkdir()
+        (prefix / "api-token").write_text("tok\n", encoding="utf-8")
+        env = _env(
+            tmp_path,
+            CONN_DSN="postgresql://u@127.0.0.1:1/db",
+            CONN_API_PORT=str(port),
+            CONN_MCP_PORT=str(port + 1),
+        )
+        result = _run(INSTALL, ["--prefix", str(prefix)], env)
+        assert result.returncode != 0
+        assert "503" in result.stderr and "store down" in result.stderr, result.stderr
+        assert "15 с" not in result.stderr
+        assert not (prefix / "venv").exists(), "установка успела создать venv"
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -26,6 +26,8 @@
 		<string>@PREFIX@</string>
 		<key>CONN_STORE</key>
 		<string>postgres</string>
+		<key>CONN_ENV_FILE</key>
+		<string>@PREFIX@/conn.env</string>
 		<key>CONN_API_PORT</key>
 		<string>@API_PORT@</string>
 	</dict>

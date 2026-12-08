@@ -143,16 +143,40 @@ class Handler(BaseHTTPRequestHandler):
 
     # -------------------------------------------------------------------- verbs
 
+    def store_health(self) -> tuple[bool, str]:
+        """Проверка склада для `/health`: `select 1` на настоящем соединении.
+
+        Без неё `/health` врал бы: процесс жив, а база мертва. Возвращает
+        причину для лога, но в тело ответа она не идёт (там может быть DSN).
+        """
+        try:
+            conn = connctl.db()
+        except (SystemExit, Exception) as exc:  # noqa: BLE001 — причина только для лога
+            return False, str(exc)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("select 1")
+                cur.fetchone()
+        except Exception as exc:  # noqa: BLE001 — сеть/база, а не баг кода
+            return False, str(exc)
+        finally:
+            conn.close()
+        return True, ""
+
     def do_GET(self):
         if not self.allowed():
             return self.send(403, {"error": "нет токена"})
         parts = self.route()
         qs = parse_qs(urlsplit(self.path).query)
+        if parts[:2] == ["", "health"]:
+            ok, reason = self.store_health()
+            if not ok:
+                print(f"conn-api: health store down: {reason}", file=sys.stderr, flush=True)
+                return self.send(503, {"ok": False, "store": "down"})
+            return self.send(200, {"ok": True, "store": "ok"})
         conn = connctl.db()
         try:
             with conn.cursor() as cur:
-                if parts[:2] == ["", "health"]:
-                    return self.send(200, {"ok": True})
                 if parts[:2] == ["", "operations"]:
                     return self.send(200, {"operations": operations(cur, qs.get("provider", [""])[0])})
                 if parts[:2] == ["", "providers"]:

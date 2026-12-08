@@ -123,6 +123,7 @@ VERSION="$(version_dir_name)"
 APP_DIR="$PREFIX/app-v$VERSION"
 VENV="$PREFIX/venv"
 CONN_JSON="$PREFIX/conn.json"
+CONN_ENV="$PREFIX/conn.env"
 
 # --------------------------------------------------------------- dry-run
 
@@ -133,6 +134,7 @@ if ((DRY_RUN)); then
   echo "code: $APP_DIR (симлинк $PREFIX/app)"
   echo "venv: $VENV"
   echo "store: $STORE"
+  echo "env: $CONN_ENV (0600: CONN_DSN или CONN_SUPABASE_ENV)"
   if [[ -n "${CONN_DSN:-}" ]]; then
     echo "dsn: задан (CONN_DSN)"
   elif [[ -n "${CONN_SUPABASE_ENV:-}" ]]; then
@@ -164,10 +166,21 @@ fi
 
 # ------------------------------------------------------------ предпроверки
 
+# D3: станция до A2 сама читала этот файл. Если DSN не задан, читаем его снова,
+# одной функцией совместимости: иначе `git pull + restart` теряет склад.
+LEGACY_SUPABASE_ENV="$HOME/supabase-docker/supabase/docker/.env"
+if [[ -z "${CONN_DSN:-}" && -z "${CONN_SUPABASE_ENV:-}" && -f "$LEGACY_SUPABASE_ENV" ]]; then
+  export CONN_SUPABASE_ENV="$LEGACY_SUPABASE_ENV"
+  echo "использую легаси-путь: $LEGACY_SUPABASE_ENV" >&2
+fi
+
 [[ "$STORE" == "postgres" ]] \
   || fail "склад $STORE ещё не реализован (шаг C4): фазе A нужен Postgres, задайте CONN_DSN"
 if [[ -z "${CONN_DSN:-}" && -z "${CONN_SUPABASE_ENV:-}" ]]; then
   fail "нет CONN_DSN: задайте CONN_DSN (postgresql://…) или CONN_SUPABASE_ENV (файл .env Supabase-стека с POSTGRES_PASSWORD)"
+fi
+if [[ -n "${CONN_DSN:-}" && "$CONN_DSN" == *$'\n'* ]]; then
+  fail "CONN_DSN содержит перевод строки — так нельзя записать conn.env"
 fi
 command -v curl >/dev/null 2>&1 || fail "нет curl — он нужен установщику и обёрткам launchd"
 
@@ -186,19 +199,35 @@ raise SystemExit(0)
 PY
 }
 
+HEALTH_503=""
 health_api() {
-  local token=""
+  local token="" answer="" code=""
   [[ -r "$PREFIX/api-token" ]] && token="$(cat "$PREFIX/api-token" 2>/dev/null || true)"
   [[ -n "$token" ]] || return 1
-  curl -sf -m 2 -H "x-conn-token: $token" "http://127.0.0.1:$API_PORT/health" >/dev/null 2>&1
+  answer="$(curl -sS -m 2 -H "x-conn-token: $token" -w $'\n%{http_code}' \
+    "http://127.0.0.1:$API_PORT/health" 2>/dev/null)" || return 1
+  code="${answer##*$'\n'}"
+  if [[ "$code" == "200" ]]; then
+    return 0
+  fi
+  if [[ "$code" == "503" ]]; then
+    HEALTH_503="${answer%$'\n'*}"
+    return 2
+  fi
+  return 1
 }
 
 health_mcp() {
   curl -sf -m 2 "http://127.0.0.1:$MCP_PORT/health" 2>/dev/null | grep -q '"tools"'
 }
 
-if port_busy "$API_PORT" && ! health_api; then
-  fail "порт $API_PORT занят: /health с токеном не отвечает; остановите чужой процесс или задайте CONN_API_PORT"
+if port_busy "$API_PORT"; then
+  if health_api; then rc=0; else rc=$?; fi
+  if ((rc == 2)); then
+    fail "conn-api на $API_PORT отвечает 503 store down ($HEALTH_503) — проверьте CONN_DSN/склад"
+  elif ((rc != 0)); then
+    fail "порт $API_PORT занят: /health с токеном не отвечает; остановите чужой процесс или задайте CONN_API_PORT"
+  fi
 fi
 if port_busy "$MCP_PORT" && ! health_mcp; then
   fail "порт $MCP_PORT занят: это не conn-mcp; остановите чужой процесс или задайте CONN_MCP_PORT"
@@ -210,6 +239,23 @@ if [[ ! -d "$PREFIX" ]]; then
   mkdir -p "$PREFIX" 2>/dev/null || fail "не удалось создать $PREFIX"
 fi
 chmod 700 "$PREFIX" 2>/dev/null || true
+
+# D1/D3: сервис получает DSN из файла 0600, а не из plist/юнита. Если нового
+# источника нет, существующий conn.env не трогаем — это путь обновления станции.
+write_conn_env() {
+  local tmp="$CONN_ENV.tmp.$$"
+  if [[ -n "${CONN_DSN:-}" ]]; then
+    printf 'CONN_DSN=%s\n' "$CONN_DSN" > "$tmp"
+  elif [[ -n "${CONN_SUPABASE_ENV:-}" ]]; then
+    printf 'CONN_SUPABASE_ENV=%s\n' "$CONN_SUPABASE_ENV" > "$tmp"
+  else
+    rm -f "$tmp"
+    return 0
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$CONN_ENV" || fail "не удалось записать $CONN_ENV"
+}
+write_conn_env
 
 mkdir -p "$LOG_DIR" 2>/dev/null || fail "не удалось создать $LOG_DIR"
 chmod 755 "$LOG_DIR" 2>/dev/null || true
@@ -305,11 +351,11 @@ rollback_app() {
 }
 
 wait_health() {
-  local i=0
+  local i=0 rc=0
   while ((i < 30)); do
-    if "$@"; then
-      return 0
-    fi
+    "$@" && return 0
+    rc=$?
+    ((rc == 2)) && return 2
     sleep 0.5
     i=$((i + 1))
   done
@@ -354,10 +400,14 @@ install_launchd() {
     rollback_app
     fail "launchctl bootstrap api: ${err%%$'\n'*}"
   fi
-  if ! wait_health health_api; then
+  if wait_health health_api; then rc=0; else rc=$?; fi
+  if ((rc != 0)); then
     tail -n 5 "$LOG_DIR/api.err.log" >&2 2>/dev/null || true
     launchctl bootout "gui/$UID_NUM/$API_LABEL" >/dev/null 2>&1 || true
     rollback_app
+    if ((rc == 2)); then
+      fail "conn-api: /health 503 store down — служба жива, склад нет; проверьте $CONN_ENV"
+    fi
     fail "conn-api не ответил /health за 15 с (лог: $LOG_DIR/api.err.log)"
   fi
 
@@ -383,9 +433,13 @@ install_systemd() {
     rollback_app
     fail "systemctl --user restart: ${err%%$'\n'*}"
   fi
-  if ! wait_health health_api; then
+  if wait_health health_api; then rc=0; else rc=$?; fi
+  if ((rc != 0)); then
     journalctl --user -u dsh-conn.service -n 10 --no-pager >&2 2>/dev/null || true
     rollback_app
+    if ((rc == 2)); then
+      fail "conn-api: /health 503 store down — служба жива, склад нет; проверьте $CONN_ENV"
+    fi
     fail "conn-api не ответил /health за 15 с"
   fi
 }

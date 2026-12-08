@@ -7,6 +7,7 @@ Type=simple
 # @…@ подставляет scripts/install.sh: каталог установки и его симлинк app.
 Environment=HOME=%h
 Environment=CONN_HOME=@CONN_HOME@
+EnvironmentFile=-@PREFIX@/conn.env
 Environment=CONN_API_PORT=@API_PORT@
 WorkingDirectory=@APP@
 # Секреты берёт connctl: ключ шифрования и DSN читаются из окружения/файлов пользователя.

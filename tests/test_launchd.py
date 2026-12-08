@@ -193,3 +193,18 @@ def test_mcp_wrapper_execs_server_when_port_is_free(tmp_path):
     assert result.returncode == 0, result.stderr
     assert marker.exists(), result.stdout + result.stderr
     assert "mcp_server.py" in marker.read_text(encoding="utf-8")
+
+
+def test_templates_pass_env_file_not_dsn():
+    """D1: DSN — через файл 0600, а не значением в plist."""
+    for template in (API_TEMPLATE, MCP_TEMPLATE):
+        env = _plist(template)["EnvironmentVariables"]
+        assert env["CONN_ENV_FILE"] == "@PREFIX@/conn.env"
+        assert "CONN_DSN" not in env
+        assert "CONN_SUPABASE_ENV" not in env
+
+
+def test_systemd_unit_loads_env_file_and_has_no_dsn():
+    unit = (ROOT / "server" / "conn-api.service").read_text(encoding="utf-8")
+    assert "EnvironmentFile=-@PREFIX@/conn.env" in unit
+    assert "CONN_DSN=" not in unit

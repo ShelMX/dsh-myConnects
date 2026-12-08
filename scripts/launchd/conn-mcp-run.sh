@@ -6,6 +6,14 @@
 set -u
 
 CONN_HOME="${CONN_HOME:-$HOME/.dsh/conn}"
+# DSN или путь к .env Supabase: файл 0600 рядом с ключом, а не значение в plist.
+ENV_FILE="${CONN_ENV_FILE:-$CONN_HOME/conn.env}"
+if [[ -r "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
 PORT="${CONN_MCP_PORT:-8090}"
 
 if curl -sf -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"tools"'; then
