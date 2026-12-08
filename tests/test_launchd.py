@@ -96,8 +96,16 @@ def test_templates_contain_no_secret_value_or_token_path():
             assert "TOKEN" not in key and "SECRET" not in key, key
 
 
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
 def test_api_wrapper_exits_zero_when_health_is_live(tmp_path):
-    _fake_tool(tmp_path / "bin", "curl", "exit 0")
+    _fake_tool(tmp_path / "bin", "curl", "printf '200'")
     (tmp_path / "conn").mkdir()
     (tmp_path / "conn" / "api-token").write_text("tok", encoding="utf-8")
     result = subprocess.run(
@@ -109,6 +117,57 @@ def test_api_wrapper_exits_zero_when_health_is_live(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "уже отвечает" in result.stdout
+
+
+def test_api_wrapper_exits_zero_when_health_is_503(tmp_path):
+    """R1: 503 — служба жива, мёртв только склад; второй экземпляр не стартуем."""
+    _fake_tool(tmp_path / "bin", "curl", "printf '503'")
+    (tmp_path / "conn").mkdir()
+    (tmp_path / "conn" / "api-token").write_text("tok", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", str(API_WRAPPER)],
+        env=_env(
+            tmp_path / "conn",
+            {
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "CONN_API_PORT": str(_free_port()),
+            },
+        ),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "503" in result.stdout or "склад" in result.stdout
+
+
+def test_api_wrapper_exits_zero_when_port_is_busy_without_health(tmp_path):
+    """R1: порт занят, /health молчит — не второй экземпляр, а выход 0."""
+    import socket
+
+    _fake_tool(tmp_path / "bin", "curl", "exit 1")
+    (tmp_path / "conn").mkdir()
+    (tmp_path / "conn" / "api-token").write_text("tok", encoding="utf-8")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        result = subprocess.run(
+            ["bash", str(API_WRAPPER)],
+            env=_env(
+                tmp_path / "conn",
+                {
+                    "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                    "CONN_API_PORT": str(port),
+                },
+            ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    assert result.returncode == 0, result.stderr
+    assert "занят" in result.stdout
+    assert not (tmp_path / "marker").exists()
 
 
 def test_api_wrapper_execs_server_when_port_is_free(tmp_path):
@@ -124,7 +183,11 @@ def test_api_wrapper_execs_server_when_port_is_free(tmp_path):
         ["bash", str(API_WRAPPER)],
         env=_env(
             tmp_path / "conn",
-            {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "MARKER": str(marker)},
+            {
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "MARKER": str(marker),
+                "CONN_API_PORT": str(_free_port()),
+            },
         ),
         capture_output=True,
         text=True,
@@ -140,7 +203,7 @@ def test_api_wrapper_sends_token_header(tmp_path):
     stdin_file = tmp_path / "curl-stdin"
     _fake_tool(
         tmp_path / "bin", "curl",
-        'cat > "$CURL_STDIN"\nprintf "%s\\n" "$@" > "$CURL_ARGS"\nexit 0',
+        'cat > "$CURL_STDIN"\nprintf "%s\\n" "$@" > "$CURL_ARGS"\nprintf \'200\'',
     )
     (tmp_path / "conn").mkdir()
     (tmp_path / "conn" / "api-token").write_text("tok-123", encoding="utf-8")
@@ -191,7 +254,11 @@ def test_mcp_wrapper_execs_server_when_port_is_free(tmp_path):
         ["bash", str(MCP_WRAPPER)],
         env=_env(
             tmp_path / "conn",
-            {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "MARKER": str(marker)},
+            {
+                "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+                "MARKER": str(marker),
+                "CONN_API_PORT": str(_free_port()),
+            },
         ),
         capture_output=True,
         text=True,
