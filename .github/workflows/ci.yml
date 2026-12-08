@@ -2,21 +2,61 @@ name: ci
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 jobs:
-  static:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Secret scan
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: secret scan
         run: python3 scripts/scan_secrets.py .
-      - name: Python syntax
-        run: python3 -m py_compile server/connctl.py server/conn_api.py
-      - name: Panel syntax
-        run: node --check panel/connectors-panel/client.js
-      - name: Host route tests
+      - name: compile python
+        run: python3 -m py_compile server/*.py scripts/*.py
+      - name: import without optional dependencies
+        run: |
+          python3 -m venv /tmp/bare
+          /tmp/bare/bin/pip install --quiet pytest
+          /tmp/bare/bin/python -m pytest tests/test_lazy_imports.py -q
+      - name: node tests
         run: node --test tests/*.test.mjs
-      - name: Plugin manifest
-        run: python3 -c "import json;json.load(open('panel/connectors-panel/package.json'))"
+      - name: shell syntax
+        run: |
+          for file in scripts/*.sh scripts/launchd/*.sh; do
+            bash -n "$file"
+          done
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: secret scan
+        run: python3 scripts/scan_secrets.py .
+      - name: compile python
+        run: python3 -m py_compile server/*.py scripts/*.py
+      - name: import without optional dependencies
+        run: |
+          python3 -m venv /tmp/bare
+          /tmp/bare/bin/pip install --quiet pytest
+          /tmp/bare/bin/python -m pytest tests/test_lazy_imports.py -q
+      - name: node tests
+        run: node --test tests/*.test.mjs
+      - name: shell syntax
+        run: |
+          for file in scripts/*.sh scripts/launchd/*.sh; do
+            bash -n "$file"
+          done
+      - name: plist lint
+        run: plutil -lint server/launchd/*.plist.in
+      - name: install dry-run
+        run: |
+          out="$(HOME="$(mktemp -d)" bash scripts/install.sh --dry-run)"
+          printf '%s\n' "$out"
+          test "$(printf '%s\n' "$out" | grep -c '^\[')" -eq 8
+          test "$(printf '%s\n' "$out" | grep -c '^plist:')" -eq 2
