@@ -17,7 +17,8 @@ python3 server/connctl.py providers | head -5
   first, then come back.
 - A non-empty provider list means the catalogue is seeded; an empty list with a
   healthy service means the schema step (`migrate`) has not been run yet.
-  `/health` alone does not prove the store: `connctl.py init` checks it with `select 1`.
+  `200` from `/health` means API answered `select 1`; `503 {"store":"down"}`
+  means the process is alive but the store is not. `connctl.py init` repeats the check.
 
 ## Step 2. Store and key
 
@@ -43,8 +44,8 @@ refresh is not enough for host-side routes.
 
 ## Step 4. Dependencies (optional)
 
-`scripts/install.sh` creates `server/venv` with `cryptography` and
-`psycopg2-binary`. Node is not needed: the panel is plain ESM.
+`scripts/install.sh` creates `$CONN_HOME/venv` (default `~/.dsh/conn/venv`)
+with `cryptography`, `PyYAML`, and `psycopg2-binary` only for Postgres. Node is not needed: the panel is plain ESM.
 
 ## Step 5. Configure and verify
 

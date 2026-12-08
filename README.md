@@ -44,7 +44,8 @@ on the owner's server; the agent asks for a capability, never for a key.
 
 ## Requirements
 
-- Linux server with Docker (the database lives in [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase)).
+- Linux (systemd --user) or macOS 13+ (LaunchAgent); Postgres lives in
+  [ShelMX/dsh-mySupabase](https://github.com/ShelMX/dsh-mySupabase).
 - Python 3.12 with `cryptography` and `psycopg2-binary`.
 - DSH 0.2.2-rc.5 or newer for the panel.
 - Two localhost ports: `8010` (HTTP API and panel) and `8090` (MCP).
@@ -71,7 +72,8 @@ cd dsh-myConnects
 3. **Install the plugin** — `dsh plugin --profile <name> add ./panel/connectors-panel`
    then restart the web server; the sidebar gains «Подключения».
 4. **Dependencies (optional)** — `cryptography` and `psycopg2-binary` are installed
-   by `scripts/install.sh` into `server/venv`.
+   by `scripts/install.sh` into `$CONN_HOME/venv` (`~/.dsh/conn/venv` by
+   default). `psycopg2-binary` is installed only for `CONN_STORE=postgres`.
 5. **Configure** — check `~/.dsh/conn/conn.json` (ports, store) or set
    `CONN_API_PORT`/`CONN_STORE`; then verify with `./scripts/verify.sh`.
 

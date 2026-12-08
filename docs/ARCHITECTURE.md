@@ -53,7 +53,7 @@ Failures return one object, never an exception with provider text:
     "retryable": false,
     "message_agent": "Google refresh token rejected: invalid_grant",
     "message_user": "Google отклонил токен — нужно выдать новый",
-    "advice": "connctl.py set google:main GOOGLE_REFRESH_TOKEN",
+    "advice": "connctl.py secret google:main GOOGLE_REFRESH_TOKEN --stdin",
     "request_id": "req_01H..."
   }
 }

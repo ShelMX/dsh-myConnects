@@ -7,7 +7,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 import pytest
 
@@ -202,3 +206,24 @@ def test_dsn_explicit_env_beats_legacy(home, monkeypatch, capsys):
     monkeypatch.setenv("CONN_SUPABASE_ENV", str(explicit))
     assert "explicit" in connctl.dsn()
     assert "легаси-путь" not in capsys.readouterr().err
+
+
+# ------------------------------------------------- D8: команды в документации
+
+def test_docs_commands_match_connctl():
+    result = subprocess.run(
+        [sys.executable, "scripts/check_docs_commands.py"],
+        cwd=ROOT, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+
+
+def test_docs_check_catches_unknown_command(tmp_path):
+    doc = tmp_path / "drift.md"
+    doc.write_text("run `connctl.py set ref`\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "scripts/check_docs_commands.py", str(doc)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode != 0
+    assert "set" in result.stderr
