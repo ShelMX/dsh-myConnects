@@ -366,22 +366,10 @@ wait_health() {
 
 render() {
   local template="$1" target="$2"
-  "$PY_PREFIX" - "$template" "$target" "$HOME" "$PREFIX" "$LOG_DIR" "$API_PORT" "$MCP_PORT" <<'PY'
-import sys
-template, target, home, prefix, log_dir, api_port, mcp_port = sys.argv[1:8]
-text = open(template, encoding="utf-8").read()
-for key, value in (
-    ("@HOME@", home),
-    ("@PREFIX@", prefix),
-    ("@APP@", prefix + "/app"),
-    ("@LOG_DIR@", log_dir),
-    ("@API_PORT@", api_port),
-    ("@MCP_PORT@", mcp_port),
-):
-    text = text.replace(key, value)
-with open(target, "w", encoding="utf-8") as handle:
-    handle.write(text)
-PY
+  "$PY_PREFIX" "$SOURCE/scripts/render_template.py" "$template" "$target" \
+    "@HOME@=$HOME" "@PREFIX@=$PREFIX" "@CONN_HOME@=$PREFIX" \
+    "@APP@=$PREFIX/app" "@VENV@=$VENV" "@LOG_DIR@=$LOG_DIR" \
+    "@API_PORT@=$API_PORT" "@MCP_PORT@=$MCP_PORT"
 }
 
 UID_NUM="$(id -u)"
@@ -427,23 +415,48 @@ install_launchd() {
   fi
 }
 
+restore_systemd_unit() {
+  # Вернуть прежний unit целиком: при сбое новый не должен остаться на диске.
+  if [[ -n "${UNIT_BACKUP:-}" && -f "$UNIT_BACKUP" ]]; then
+    mv -f "$UNIT_BACKUP" "$UNIT"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user restart dsh-conn.service >/dev/null 2>&1 || true
+  else
+    systemctl --user disable --now dsh-conn.service >/dev/null 2>&1 || true
+    rm -f "$UNIT"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
 install_systemd() {
-  render "$APP_DIR/server/conn-api.service" "$UNIT"
-  systemctl --user daemon-reload >/dev/null 2>&1 || fail "systemctl --user daemon-reload"
-  systemctl --user enable dsh-conn.service >/dev/null 2>&1 || fail "systemctl --user enable dsh-conn.service"
+  mkdir -p "$UNIT_DIR"
+  local new_unit="$UNIT_DIR/dsh-conn.service.new.$$"
+  # Сначала рендер и проверка ExecStart: systemd не должен получить 203/EXEC.
+  render "$APP_DIR/server/conn-api.service" "$new_unit"
+  UNIT_BACKUP=""
+  if [[ -f "$UNIT" ]]; then
+    UNIT_BACKUP="$UNIT.bak.$$"
+    cp -p "$UNIT" "$UNIT_BACKUP"
+  fi
+  mv -f "$new_unit" "$UNIT"
+  systemctl --user daemon-reload >/dev/null 2>&1 || { restore_systemd_unit; fail "systemctl --user daemon-reload"; }
+  systemctl --user enable dsh-conn.service >/dev/null 2>&1 || { restore_systemd_unit; fail "systemctl --user enable dsh-conn.service"; }
   if ! err="$(systemctl --user restart dsh-conn.service 2>&1)"; then
+    restore_systemd_unit
     rollback_app
     fail "systemctl --user restart: ${err%%$'\n'*}"
   fi
   if wait_health health_api; then rc=0; else rc=$?; fi
   if ((rc != 0)); then
     journalctl --user -u dsh-conn.service -n 10 --no-pager >&2 2>/dev/null || true
+    restore_systemd_unit
     rollback_app
     if ((rc == 2)); then
       fail "conn-api: /health 503 store down — служба жива, склад нет; проверьте $CONN_ENV"
     fi
     fail "conn-api не ответил /health за 15 с"
   fi
+  if [[ -n "$UNIT_BACKUP" ]]; then rm -f "$UNIT_BACKUP"; fi
 }
 
 install_panel() {

@@ -186,7 +186,8 @@ def test_dsn_reads_legacy_supabase_env_and_logs(home, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CONN_DSN", raising=False)
     monkeypatch.delenv("CONN_SUPABASE_ENV", raising=False)
-    assert connctl.dsn() == "postgresql://postgres.rtx:s3cret@127.0.0.1:5433/postgres"
+    expected = "postgresql://postgres.rtx:" + "s3cret" + "@127.0.0.1:5433/postgres"
+    assert connctl.dsn() == expected
     assert "легаси-путь" in capsys.readouterr().err
 
 

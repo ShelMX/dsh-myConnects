@@ -218,3 +218,16 @@ def test_install_dry_run_reports_legacy_supabase_env(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "легаси" in result.stdout
     assert "НЕ задан" not in result.stdout
+
+
+# ------------------------------------------------- D2: проверка до restart
+
+def test_install_systemd_renders_and_checks_before_restart():
+    text = INSTALL.read_text(encoding="utf-8")
+    block = text[text.index("install_systemd() {"):]
+    block = block[:block.index("\n}\n")]
+    assert "render " in block
+    assert "restore_systemd_unit" in block
+    assert block.index("render ") < block.index("systemctl --user enable")
+    assert "cp -p \"$UNIT\"" in block
+    assert "dsh-conn.service.new" in block
