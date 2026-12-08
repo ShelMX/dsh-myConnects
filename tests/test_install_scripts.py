@@ -289,3 +289,53 @@ def test_install_chmods_only_directories_it_creates():
     assert text.index('if [[ ! -d "$PREFIX" ]]') < text.index('chmod 700 "$PREFIX"')
     assert text.index('if [[ ! -d "$LOG_DIR" ]]') < text.index('chmod 700 "$LOG_DIR"')
     assert 'chmod 755 "$LOG_DIR"' not in text
+
+
+# ------------------------------------------------- D7: токен не в argv
+
+def test_verify_passes_token_on_stdin_not_argv(tmp_path):
+    home = tmp_path / "home"
+    conn = home / ".dsh" / "conn"
+    conn.mkdir(parents=True)
+    (conn / "api-token").write_text("tok-D7\n", encoding="utf-8")
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "curl.argv"
+    stdin_log = tmp_path / "curl.stdin"
+    curl = bin_dir / "curl"
+    curl.write_text(
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> {argv_log}
+cat >> {stdin_log}
+case "$*" in *providers*) printf '{{"providers": []}}';; esac
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    node = bin_dir / "node"
+    node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    node.chmod(0o755)
+    env = _env(
+        home,
+        CONN_HOME=str(conn),
+        CURL_ARGV=str(argv_log),
+        CURL_STDIN=str(stdin_log),
+        CURL_LOG=str(argv_log),
+    )
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "verify.sh")],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "tok-D7" not in argv_log.read_text(encoding="utf-8")
+    assert "tok-D7" in stdin_log.read_text(encoding="utf-8")
+
+
+def test_install_and_wrapper_use_curl_stdin_config():
+    install = INSTALL.read_text(encoding="utf-8")
+    wrapper = (ROOT / "scripts" / "launchd" / "conn-api-run.sh").read_text(encoding="utf-8")
+    assert "-K -" in install
+    assert "-K -" in wrapper
+    assert '-H "x-conn-token:' not in install
+    assert '-H "x-conn-token:' not in wrapper

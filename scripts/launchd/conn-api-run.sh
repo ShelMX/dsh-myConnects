@@ -21,7 +21,8 @@ TOKEN_FILE="$CONN_HOME/api-token"
 if [[ -r "$TOKEN_FILE" ]]; then
   TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
   if [[ -n "$TOKEN" ]] \
-    && curl -sf -m 2 -H "x-conn-token: $TOKEN" "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+    && printf 'header = "x-conn-token: %s"\n' "$TOKEN" \
+      | curl -sf -K - -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     echo "conn-api уже отвечает на 127.0.0.1:$PORT/health — выхожу без рестарта"
     exit 0
   fi

@@ -33,10 +33,13 @@ token_file="$("$PY" -c 'import sys; sys.path.insert(0, "server"); import config;
 TOKEN="$(cat "$token_file" 2>/dev/null || true)"
 [[ -n "$TOKEN" ]] || fail "нет $token_file — запустите connctl.py init"
 
-curl -sf --max-time 10 -H "x-conn-token: $TOKEN" "$api/health" >/dev/null \
+# D7: заголовок через stdin-конфиг curl, а не argv — иначе токен виден в `ps`.
+curl_auth() { printf 'header = "x-conn-token: %s"\n' "$TOKEN" | curl -K - "$@"; }
+
+curl_auth -sf --max-time 10 "$api/health" >/dev/null \
   || fail "conn-api не отвечает на $api/health с заголовком x-conn-token (сервис лежит или токен чужой)"
 
-payload="$(curl -sf --max-time 10 -H "x-conn-token: $TOKEN" "$api/providers")" \
+payload="$(curl_auth -sf --max-time 10 "$api/providers")" \
   || fail "conn-api не отдал $api/providers (проверьте токен и сервис)"
 
 count="$(printf '%s' "$payload" | "$PY" scripts/verify_probe.py providers)" \

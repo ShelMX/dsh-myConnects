@@ -223,8 +223,8 @@ health_api() {
   local token="" answer="" code=""
   [[ -r "$PREFIX/api-token" ]] && token="$(cat "$PREFIX/api-token" 2>/dev/null || true)"
   [[ -n "$token" ]] || return 1
-  answer="$(curl -sS -m 2 -H "x-conn-token: $token" -w $'\n%{http_code}' \
-    "http://127.0.0.1:$API_PORT/health" 2>/dev/null)" || return 1
+  answer="$(printf 'header = "x-conn-token: %s"\n' "$token" \
+    | curl -sS -K - -m 2 -w $'\n%{http_code}' "http://127.0.0.1:$API_PORT/health" 2>/dev/null)" || return 1
   code="${answer##*$'\n'}"
   if [[ "$code" == "200" ]]; then
     return 0

@@ -137,7 +137,11 @@ def test_api_wrapper_execs_server_when_port_is_free(tmp_path):
 
 def test_api_wrapper_sends_token_header(tmp_path):
     args_file = tmp_path / "curl-args"
-    _fake_tool(tmp_path / "bin", "curl", 'printf "%s\\n" "$@" > "$CURL_ARGS"\nexit 0')
+    stdin_file = tmp_path / "curl-stdin"
+    _fake_tool(
+        tmp_path / "bin", "curl",
+        'cat > "$CURL_STDIN"\nprintf "%s\\n" "$@" > "$CURL_ARGS"\nexit 0',
+    )
     (tmp_path / "conn").mkdir()
     (tmp_path / "conn" / "api-token").write_text("tok-123", encoding="utf-8")
     result = subprocess.run(
@@ -147,6 +151,7 @@ def test_api_wrapper_sends_token_header(tmp_path):
             {
                 "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
                 "CURL_ARGS": str(args_file),
+                "CURL_STDIN": str(stdin_file),
             },
         ),
         capture_output=True,
@@ -155,7 +160,9 @@ def test_api_wrapper_sends_token_header(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     args = args_file.read_text(encoding="utf-8")
-    assert "x-conn-token: tok-123" in args
+    sent = stdin_file.read_text(encoding="utf-8")
+    assert "x-conn-token: tok-123" in sent
+    assert "tok-123" not in args
     assert "/health" in args
 
 

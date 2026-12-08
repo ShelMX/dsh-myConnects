@@ -6,7 +6,8 @@ API отдаёт объект `{"providers": [...]}` (`server/conn_api.py`, ме
 списка, поэтому число провайдеров было ложью. Разбор живёт здесь, а не в bash:
 его можно проверить тестом, и сообщение об ошибке остаётся одной строкой.
 
-    curl -s -H "x-conn-token: $TOKEN" .../providers | python3 scripts/verify_probe.py providers
+    printf 'header = "x-conn-token: %s"\n' "$TOKEN" | curl -s -K - .../providers \
+      | python3 scripts/verify_probe.py providers
 """
 
 from __future__ import annotations
