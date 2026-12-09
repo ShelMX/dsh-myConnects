@@ -25,7 +25,9 @@ on the owner's server; the agent asks for a capability, never for a key.
   writes one journal row.
 - **One error object** — `code`, `kind`, `retryable`, `message_agent`,
   `message_user`, `advice`, `request_id`; the agent reads a stable code instead of
-  parsing provider text.
+  parsing provider text. A provider error delivered with HTTP 200 (MAX
+  `success:false`) is still an error: the call returns `ok:false` with the
+  provider code and message.
 - **Approvals in the request channel** — an irreversible call returns
   `{"ok": false, "status": "approval_required", "approval": "<id>"}`; the channel
   that asked (DSH chat, MAX, Telegram, mail) shows the button and records the

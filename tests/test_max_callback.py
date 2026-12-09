@@ -1,10 +1,14 @@
-"""MAX `POST /answers`: `callback_id` — query-параметр, а не поле тела.
+"""MAX: `answer_callback` и разбор ответа `success:false` при HTTP 200.
 
-Живой дефект: `run_max_answer_callback` клал id в JSON-тело, и MAX на каждое
-нажатие кнопки отвечал `400 proto.payload: Missing required parameter:
-callback_id`. Тест поднимает фейковый HTTP-сервер вместо `platform-api2.max.ru`
-и проверяет реальный `max_call`: где оказался id, что попало в тело и что при
-пустом id запроса нет вовсе.
+Два живых дефекта. Первый: `run_max_answer_callback` клал `callback_id` в
+JSON-тело, и MAX на каждое нажатие отвечал `400 proto.payload: Missing required
+parameter: callback_id`. Второй: все `run_max_*` считали успех как
+`200 <= code < 300`, хотя MAX умеет отдавать ошибку с HTTP 200 и
+`{"success": false}` — коннектор говорил «ок», когда операция не выполнена.
+
+Тест поднимает фейковый HTTP-сервер вместо `platform-api2.max.ru` и проверяет
+реальный `max_call`: query/тело callback-ответа и разбор `success` у нескольких
+операций.
 """
 
 from __future__ import annotations
@@ -32,10 +36,11 @@ class Recorder(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # тишина в выводе тестов
         pass
 
-    def do_POST(self):
+    def _record(self):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         type(self).requests.append({
+            "method": self.command,
             "path": self.path,
             "body": json.loads(raw) if raw else None,
             "headers": dict(self.headers),
@@ -47,6 +52,8 @@ class Recorder(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _record
 
 
 def _free_port() -> int:
@@ -142,3 +149,69 @@ def test_error_400_is_ok_false(max_api):
         {"BOT_TOKEN": "token"}, {"callback_id": CALLBACK_ID})
     assert ok is False
     assert "max 400:" in text
+
+
+# --- 0.11.1: MAX отдаёт ошибку с HTTP 200 -------------------------------------
+
+MAX_FAILURE = {"success": False, "code": "chat.denied", "message": "Invalid chatId: 0"}
+
+OPERATIONS = [
+    ("send_message", connctl.run_max_send_message, {"chat_id": 1, "text": "привет"}),
+    ("edit_message", connctl.run_max_edit_message, {"message_id": "mid.x", "text": "привет"}),
+    ("delete_message", connctl.run_max_delete_message, {"message_id": "mid.x"}),
+    ("get_updates", connctl.run_max_get_updates, {"timeout": 1, "limit": 5}),
+]
+
+
+@pytest.mark.parametrize("name,fn,params", OPERATIONS, ids=[item[0] for item in OPERATIONS])
+def test_http_200_success_false_is_failure(max_api, name, fn, params):
+    max_api.response = (200, MAX_FAILURE)
+    ok, text = fn({"BOT_TOKEN": "token"}, params)
+
+    assert ok is False, f"{name} объявил успех на success:false"
+    assert "max 200" in text
+    assert "chat.denied" in text
+    assert "Invalid chatId: 0" in text
+
+
+@pytest.mark.parametrize("name,fn,params", OPERATIONS, ids=[item[0] for item in OPERATIONS])
+def test_http_200_without_success_is_still_success(max_api, name, fn, params):
+    # get_updates/get_me и прочие успешные ответы поля success не несут.
+    max_api.response = (200, {"message": {"mid": "mid.x"}})
+    result = fn({"BOT_TOKEN": "token"}, params)
+
+    assert result[0] is True, f"{name} сломал нормальный путь без поля success"
+
+
+@pytest.mark.parametrize("code", [400, 500])
+def test_http_error_status_is_failure(max_api, code):
+    max_api.response = (code, {"code": "proto.payload", "message": "bad request"})
+    ok, text = connctl.run_max_delete_message({"BOT_TOKEN": "token"}, {"message_id": "mid.x"})
+
+    assert ok is False
+    assert f"max {code}" in text
+    assert "proto.payload" in text
+
+
+def test_get_updates_success_false_is_not_zero_events(max_api):
+    max_api.response = (200, {"success": False, "code": "updates.denied",
+                              "message": "updates unavailable"})
+    result = connctl.run_max_get_updates({"BOT_TOKEN": "token"}, {"timeout": 1})
+
+    assert result[0] is False
+    assert len(result) == 2, "при ошибке не отдаём фальшивый raw с нулём событий"
+    assert "0 событий" not in result[1]
+    assert "updates.denied" in result[1]
+
+
+def test_live_reproduction_edit_message_invalid_chat(max_api):
+    """Точный запрос с мака: MAX ответил 200, а в теле success:false."""
+    max_api.response = (200, {"success": False, "message": "Invalid chatId: 0",
+                              "code": "chat.denied"})
+    ok, text = connctl.run_max_edit_message(
+        {"BOT_TOKEN": "token"},
+        {"message_id": "mid.00000000000000000000000000000000",
+         "text": "проверка", "attachments": "[]"})
+
+    assert ok is False
+    assert text == "max 200: chat.denied — Invalid chatId: 0"

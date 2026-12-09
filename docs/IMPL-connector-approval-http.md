@@ -11,7 +11,8 @@
   менялись, кроме нового маршрута. Эксперименты со складом — только временный
   Postgres в `/tmp`. **В том же 0.11.0:** исправлен второй живой дефект —
   `max.answer_callback` отправлял `callback_id` в теле и всегда получал 400
-  (см. §MAX `answer_callback`).
+  (см. §MAX `answer_callback`). **0.11.1:** `ok` больше не бывает `true`, если
+  MAX вернул `success:false` с HTTP 200 (см. §0.11.1).
 
 ## Контракт согласований «как есть»
 
@@ -355,6 +356,64 @@ systemctl --user is-active conn-api.service conn-mcp.service
 - не трогать `venv/`, `site/`, `conn.env`, `api-token`, `master.key`,
   `ca-bundle.pem`, `sql/`;
 - не пересоздавать подключения и не вводить секреты заново.
+
+## 0.11.1: `success:false` с HTTP 200
+
+**Живое воспроизведение (мак, коннектор 0.11.0).**
+
+```
+POST /invoke {"connection":"max-bots:МойМак","op":"edit_message",
+              "params":{"message_id":"mid.00000000000000000000000000000000",
+                        "text":"проверка","attachments":"[]"}}
+→ {"ok": true,
+   "text": "max 200: {\"success\": false, \"message\": \"Invalid chatId: 0\", \"code\": \"chat.denied\"}",
+   "op": "edit_message", "side": "write", "ms": 160}
+```
+
+MAX ответил **HTTP 200**, а внутри — `success:false` и код ошибки. Все `run_max_*`
+считали успех как `200 <= code < 300` и не смотрели в тело, поэтому коннектор
+объявлял операцию выполненной: плагин писал владельцу «✅ Удалено», хотя
+`delete_message`/`edit_message`/`send_message` не сработал (старое сообщение,
+нет прав, `chat.denied`, лимиты). Интерфейс врал систематически: любой отказ
+MAX, пришедший с 200, выглядел успехом.
+
+**Правило.** `max_ok(code, data)` (`server/connctl.py`) возвращает `(ok, text)`:
+
+- `ok = 200 <= code < 300` **и** не `(isinstance(data, dict) and data.get("success") is False)`;
+- при отказе `text = "max <code>: <code> — <message>"` (поля, если есть, обрезка
+  до 300 символов); при 2xx с `success:false` это, например,
+  `max 200: chat.denied — Invalid chatId: 0`;
+- отсутствие `success` в 2xx-ответе — успех: `get_updates`, `get_me` и прочие
+  read-методы поля не несут.
+
+**Где применено.** `send_message`, `edit_message`, `send_media` (включая
+`/uploads`), `delete_message`, `send_action`, `set_commands` (обе реализации),
+`answer_callback`, `get_updates`, `get_me`, `get_messages`, `get_chat`,
+`get_chat_members`. Для read-методов это значит: `success:false` → `ok:false` с
+кодом MAX, а не «0 сообщений»/«0 участников»; `get_updates` при ошибке не отдаёт
+`raw` с пустым списком событий.
+
+**Тесты.** `tests/test_max_callback.py` — 22 passed, из них 12 новых про разбор
+ответа; фейковый MAX отвечает заданным кодом и телом, живой сервис не
+используется.
+
+| Тест | Что доказывает | rc |
+|------|----------------|----|
+| `test_http_200_success_false_is_failure[...]` (4 операции) | (а) HTTP 200 + `success:false` → `ok:false`, в тексте `max 200`, код и сообщение MAX | 0 |
+| `test_http_200_without_success_is_still_success[...]` (4 операции) | (б) 2xx без `success` → `ok:true`, нормальный путь не сломан | 0 |
+| `test_http_error_status_is_failure[400/500]` | (в) HTTP 400/500 → `ok:false`, как раньше | 0 |
+| `test_get_updates_success_false_is_not_zero_events` | (г) `success:false` → `ok:false`, а не «0 событий»; фальшивого raw нет | 0 |
+| `test_live_reproduction_edit_message_invalid_chat` | точный запрос с мака → `ok:false`, текст `max 200: chat.denied — Invalid chatId: 0` | 0 |
+
+**Совместимость.** Формат `/invoke` не менялся (`ok`, `text`, `op`, `side`,
+`ms`); меняется только значение `ok` там, где MAX фактически отказал. В
+`conn.calls` такой вызов теперь `error`/`service` с текстом MAX, а не `ok`.
+Схема не меняется, эндпоинты не меняются, MCP-инструменты не меняются.
+Плагин, который проверяет `ok`/`isError`, начнёт честно сообщать об ошибке.
+
+**Версия.** 0.11.1 — patch: поведение исправлено, новых обещаний нет. Запись в
+`CHANGELOG.md` (строка `Номер: patch — …`), раздел «MAX result codes» в
+`docs/OPERATIONS.md`, абзац в `README.md`.
 
 ## Открытые вопросы
 

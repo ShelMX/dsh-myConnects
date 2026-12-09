@@ -3,6 +3,28 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] — 2026-12-09
+
+Номер: patch — ошибка MAX, пришедшая с HTTP 200 (`success:false`), считалась
+успехом; бот мог отрапортовать «удалено», когда операция не выполнена.
+
+### Fixed
+- `max_ok()` в `server/connctl.py` — единая проверка ответа MAX: 2xx без поля
+  `success` — успех, `success:false` (в том числе с HTTP 200) — отказ с текстом
+  `max <code>: <code> — <message>`. Применён ко всем `run_max_*`: `send_message`,
+  `edit_message`, `send_media` (включая `/uploads`), `delete_message`,
+  `send_action`, `set_commands`, `answer_callback`, `get_updates`, `get_me`,
+  `get_messages`, `get_chat`, `get_chat_members`.
+- Живой случай: `edit_message` с несуществующим `mid` получал
+  `200 {"success": false, "code": "chat.denied", "message": "Invalid chatId: 0"}`,
+  и коннектор отдавал `ok:true`. Теперь — `ok:false` и
+  `max 200: chat.denied — Invalid chatId: 0`; плагин не пишет «удалено», если
+  MAX отказал. `get_updates` при `success:false` больше не рапортует
+  «0 событий», а отдаёт ошибку с кодом MAX.
+- `tests/test_max_callback.py` — HTTP 200 + `success:false` для
+  `send_message`/`edit_message`/`delete_message`/`get_updates`, нормальный путь
+  без `success`, HTTP 400/500 и точное воспроизведение живого `edit_message`.
+
 ## [0.11.0] — 2026-12-09
 
 Номер: minor — появился HTTP-путь решения согласования: канал с кнопкой

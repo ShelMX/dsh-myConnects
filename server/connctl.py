@@ -1030,9 +1030,36 @@ def max_call(token: str, method: str, path: str, query: dict | None = None,
                            context=ssl.create_default_context()), MAX_BASE_FALLBACK)
 
 
+def max_ok(code: int, data) -> tuple[bool, str]:
+    """MAX умеет отдавать ошибку с HTTP 200: `success=false` + `code`/`message`.
+
+    Возвращает `(ok, text)`: `text` — причина отказа, пустая строка при успехе.
+    Отсутствие поля `success` в 2xx-ответе — успех (`get_updates`, `get_me` и
+    прочие методы его не несут). Иначе плагин рапортовал «удалено», хотя MAX
+    ответил `{"success": false, "code": "chat.denied"}`.
+    """
+    failed_status = not (200 <= code < 300)
+    failed_body = isinstance(data, dict) and data.get("success") is False
+    if not (failed_status or failed_body):
+        return True, ""
+    reason = message = ""
+    if isinstance(data, dict):
+        reason = str(data.get("code") or "").strip()
+        message = str(data.get("message") or "").strip()
+    text = f"max {code}"
+    if reason:
+        text += f": {reason}"
+    if message:
+        text += f" — {message}"
+    if not reason and not message:
+        text += f": {json.dumps(data, ensure_ascii=False)[:200]}"
+    return False, text[:300]
+
+
 def run_max_get_me(secrets, params):
     code, data, _, base = max_call(secrets["BOT_TOKEN"], "GET", "/me")
-    return 200 <= code < 300, f"max {code} ({base}): {json.dumps(data, ensure_ascii=False)[:300]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code} ({base}): {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
 def run_max_get_updates(secrets, params):
@@ -1042,31 +1069,41 @@ def run_max_get_updates(secrets, params):
     if params.get("types"):
         q["types"] = params["types"]
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", "/updates", q)
+    ok, error = max_ok(code, data)
+    if not ok:
+        return False, error
     updates = data.get("updates", []) if isinstance(data, dict) else []
     kinds = [u.get("update_type") for u in updates]
     marker = data.get("marker") if isinstance(data, dict) else None
-    return 200 <= code < 300, f"max {code}: {len(updates)} событий {kinds} marker={marker}", {"updates": updates, "marker": marker}
+    return True, f"max {code}: {len(updates)} событий {kinds} marker={marker}", {"updates": updates, "marker": marker}
 
 
 def run_max_get_messages(secrets, params):
     q = {"chat_id": int(params["chat_id"]), "count": int(params.get("count", 10))}
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", "/messages", q)
+    ok, error = max_ok(code, data)
+    if not ok:
+        return False, error
     msgs = data.get("messages", []) if isinstance(data, dict) else []
-    return 200 <= code < 300, f"max {code}: {len(msgs)} сообщений"
+    return True, f"max {code}: {len(msgs)} сообщений"
 
 
 def run_max_get_chat(secrets, params):
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET", f"/chats/{int(params['chat_id'])}")
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
 def run_max_get_members(secrets, params):
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "GET",
                                 f"/chats/{int(params['chat_id'])}/members",
                                 {"count": int(params.get("count", 50))})
+    ok, error = max_ok(code, data)
+    if not ok:
+        return False, error
     members = data.get("members", []) if isinstance(data, dict) else []
     names = [m.get("name") or m.get("username") for m in members]
-    return 200 <= code < 300, f"max {code}: {len(members)} участников {names[:5]}"
+    return True, f"max {code}: {len(members)} участников {names[:5]}"
 
 
 def run_max_send_message(secrets, params):
@@ -1092,7 +1129,8 @@ def run_max_send_message(secrets, params):
             raise SystemExit("attachments — массив вложений MAX (inline_keyboard, image, …)")
         body["attachments"] = att
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/messages", {"chat_id": int(chat)}, body)
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
 def run_max_edit_message(secrets, params):
@@ -1106,7 +1144,8 @@ def run_max_edit_message(secrets, params):
         body["attachments"] = raw if isinstance(raw, list) else json.loads(str(raw) or "[]")
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PUT", "/messages",
                                 {"message_id": str(params["message_id"])}, body)
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_answer_callback(secrets, params):
@@ -1144,7 +1183,8 @@ def run_max_answer_callback(secrets, params):
     # notification (тост) документацией не предусмотрен — намеренно не отправляем.
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/answers",
                                 {"callback_id": cid}, body)
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_set_commands(secrets, params):
@@ -1172,7 +1212,8 @@ def run_max_set_commands(secrets, params):
             raise SystemExit(f"описание команды {name}: до 128 символов")
         cleaned.append({"name": name, **({"description": desc} if desc else {})})
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PATCH", "/me/commands", {}, {"commands": cleaned})
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:300]}"
 
 
 MAX_KIND_BY_EXT = {
@@ -1273,8 +1314,9 @@ def _max_upload(secrets, kind, paths):
             real_kind = "file"  # эти загрузки MAX принимает только как файл с адреса станции
         code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": real_kind})
         upload = data.get("url") if isinstance(data, dict) else None
-        if not (200 <= code < 300 and upload):
-            raise SystemExit(f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:160]}")
+        ok, error = max_ok(code, data)
+        if not (ok and upload):
+            raise SystemExit(error or f"max {code}: не получил upload-ссылку {json.dumps(data, ensure_ascii=False)[:160]}")
         uploaded = _maq_multipart(upload, path) if real_kind == "image" else _max_raw(upload, path, real_kind)
         if real_kind == "image" and isinstance(uploaded.get("photos"), dict):
             attachments.append({"type": "image", "payload": {"photos": uploaded["photos"]}})
@@ -1314,7 +1356,8 @@ def run_max_send_media(secrets, params):
             time.sleep(1.5 * (2 ** attempt))
             continue
         break
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 ACTION_CODES = {"typing_on": "typingon", "typing_off": "typingoff", "uploading_photo": "upload_photo"}
@@ -1324,13 +1367,15 @@ def run_max_send_action(secrets, params):
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST",
                                 f"/chats/{int(params['chat_id'])}/actions", None,
                                 {"action": ACTION_CODES.get(params.get("action") or "typing_on", "typingon")})
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_delete_message(secrets, params):
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "DELETE", "/messages",
                                 {"message_id": str(params["message_id"])})
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def run_max_set_commands(secrets, params):
@@ -1338,7 +1383,8 @@ def run_max_set_commands(secrets, params):
     if isinstance(commands, str):
         commands = json.loads(commands)
     code, data, _, _ = max_call(secrets["BOT_TOKEN"], "PATCH", "/me/commands", None, {"commands": commands})
-    return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
+    ok, error = max_ok(code, data)
+    return ok, error or f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
 def _as_json(raw: str):

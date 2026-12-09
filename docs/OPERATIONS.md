@@ -47,6 +47,16 @@ button press and the loading spinner never stopped. The `notification` toast
 field is not in the current MAX documentation and is not sent; an empty or
 non-string id is rejected before any HTTP call.
 
+## MAX result codes
+
+MAX may answer **HTTP 200 with `success:false`** and a `code`/`message` in the
+body (`chat.denied`, `proto.payload`, limits). That is a failure, not a success:
+every `max.*` operation returns `ok:false` with the MAX code and message, e.g.
+`max 200: chat.denied — Invalid chatId: 0`. A 2xx response without a `success`
+field stays a success — `get_updates`, `get_me` and the other read methods do not
+send it. `get_updates` on `success:false` reports the error instead of
+«0 событий».
+
 ## Rotating a credential
 
 ```bash
