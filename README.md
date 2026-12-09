@@ -27,8 +27,11 @@ on the owner's server; the agent asks for a capability, never for a key.
   `message_user`, `advice`, `request_id`; the agent reads a stable code instead of
   parsing provider text.
 - **Approvals in the request channel** — an irreversible call returns
-  `needs_approval(token, origin)`; the channel that asked (DSH chat, MAX,
-  Telegram, mail) shows the button, and the token is bound to that origin.
+  `{"ok": false, "status": "approval_required", "approval": "<id>"}`; the channel
+  that asked (DSH chat, MAX, Telegram, mail) shows the button and records the
+  decision with `POST /approvals/<id>` (`decision`, `via`). The decision is not
+  the execution: a repeated `invoke` with `approval` runs only after
+  `status='approved'`.
 - **Panel** — «Подключения» in the DSH sidebar: catalog, list, editor, checks,
   journal, approvals.
 - **Documentation and support per provider** — every provider row carries
@@ -41,6 +44,8 @@ on the owner's server; the agent asks for a capability, never for a key.
   `max.send_media`, `max.delete_message`, `max.get_updates`). Что скрыть от клиента,
   задаётся `CONN_MCP_HIDE`; по умолчанию скрыты отправка, вложения и апдейты.
 - **`POST /invoke`** — та же операция по HTTP для канала, которому MCP не нужен.
+- **`POST /approvals/<id>`** — решение согласования по HTTP: `decision`
+  (`approve`/`deny`) и `via` (чей голос). Идемпотентно, просроченное — `410`.
 
 ## Requirements
 

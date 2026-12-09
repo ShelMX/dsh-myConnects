@@ -3,6 +3,50 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] — 2026-12-09
+
+Номер: minor — появился HTTP-путь решения согласования: канал с кнопкой
+«Подтвердить» может записать решение, не заходя в БД через CLI. Само
+согласование не отменяется: `invoke` с `approval` по-прежнему исполняет операцию
+только при `status='approved'`.
+
+Схема не меняется: `conn.approvals` уже содержит `status`, `decided_at`,
+`decided_via`, `result`, `expires_at`; `server/schema/conn.sql` не тронут.
+
+### Added
+- **`POST /approvals/<id>`** — решение согласования из того же доверенного
+  локального клиента, что и `/invoke` (заголовок `x-conn-token`). Тело:
+  `{"decision": "approve" | "deny", "via": "<чей голос>"}`, `via` по умолчанию
+  `api`. Ответы: `200` (`ok:true` с `status`/`decided_via`), `200` с
+  `ok:false`/`note:"уже решено"` на повтор, `400`, `403`, `404`, `410`
+  (`status:"expired"`). Решение пишется в `conn.approvals` и `conn.audit`;
+  отказ закрывает заявку в `conn.calls` статусом `denied`.
+- `connctl.decide_approval()` — одна модель решения для HTTP-пути: только
+  `pending`, повтор и противоположное решение не перезаписывают `decided_at`/
+  `decided_via`, просроченное переводится в `expired`.
+- `tests/test_approval_http.py` — живой `conn_api` на свободном порту и
+  временный Postgres в `tmp_path`: approve/deny, идемпотентность, 400/403/404/410
+  и исполнение операции после approve.
+
+### Changed
+- Исполнение с `approval` больше не перезаписывает `decided_at`/`decided_via`
+  согласования: оно дописывает только `result`. Голос и время решения остаются
+  теми, кто их записал (HTTP-канал или CLI); отсутствующие значения заполняются.
+- Заголовок `Server` у conn-api: `conn-api/1.2` (был `1.1`) — добавлен маршрут.
+
+### Fixed
+- **`max.answer_callback`: `callback_id` уходил в JSON-тело**, а `POST /answers`
+  принимает его query-параметром (`/answers?callback_id=…`). Из-за этого MAX на
+  каждое нажатие инлайн-кнопки отвечал `400 proto.payload: Missing required
+  parameter: callback_id` (живой симптом: `conn.calls` → `answer_callback |
+  error`, «часики» у кнопки не гасли). Теперь id в query, а тело — только
+  `message`/`notify`/`format`; `notification` (тоста) в текущей документации нет
+  и в тело не отправляется. Пустой или нестроковый id отклоняется до вызова MAX.
+- `tests/test_max_callback.py` — фейковый MAX: id в query, в теле нет
+  `callback_id` и неизвестных полей, пустой id не вызывает HTTP, `200` →
+  `ok:true`. `docs/OPERATIONS.md` и `docs/IMPL-connector-approval-http.md` —
+  запись о причине и симптоме.
+
 ## [0.10.5] — 2026-12-08
 
 Номер: patch — не было описания известной проблемы TLS и порядка действий, из-за этого

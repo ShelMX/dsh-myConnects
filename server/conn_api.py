@@ -18,6 +18,7 @@
   DELETE /connections/<id>
   POST /providers                        создать свою интеграцию
   DELETE /providers/<code>               удалить свою интеграцию
+  POST /approvals/<id>                    решить согласование: {"decision", "via"}
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid
 from urllib.parse import parse_qs, urlsplit
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -100,7 +102,7 @@ def connections(cur) -> list[dict]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "conn-api/1.1"
+    server_version = "conn-api/1.2"
 
     def log_message(self, fmt, *args):  # тишина в журнале: пишем только ошибки
         pass
@@ -187,14 +189,49 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def decide(self, cur, raw_id: str, data) -> None:
+        """`POST /approvals/<id>` — решение по согласованию из доверенного клиента.
+
+        Раньше согласование можно было решить только через `connctl.py approve`
+        (прямой доступ к БД), поэтому кнопка «Подтвердить» в мессенджере не могла
+        сработать: повторный `/invoke` с `approval` упирался в `pending`.
+        """
+        body = data if isinstance(data, dict) else {}
+        decision = str(body.get("decision", "")).strip().lower()
+        if decision not in connctl.APPROVAL_DECISIONS:
+            return self.send(400, {"ok": False, "error": "decision: approve|deny"})
+        via = str(body.get("via") or "api").strip() or "api"
+        try:
+            approval = str(uuid.UUID(raw_id))
+        except ValueError:
+            return self.send(404, {"ok": False, "error": "согласование не найдено"})
+        outcome = connctl.decide_approval(cur, approval, decision, via)
+        if not outcome["found"]:
+            return self.send(404, {"ok": False, "error": "согласование не найдено"})
+        if outcome["status"] == "expired":
+            return self.send(410, {"ok": False, "error": "согласование истекло",
+                                   "status": "expired"})
+        if not outcome["changed"]:
+            return self.send(200, {"ok": False, "id": approval, "status": outcome["status"],
+                                   "note": "уже решено"})
+        return self.send(200, {"ok": True, "id": approval, "status": outcome["status"],
+                               "decided_via": via})
+
     def do_POST(self):
-        if not self.allowed():
-            return self.send(403, {"error": "нет токена"})
         parts = self.route()
+        if not self.allowed():
+            # У нового маршрута свой контракт тела (ok:false); остальные ответы
+            # прежние — их уже разбирают панель и verify.sh.
+            if parts[:2] == ["", "approvals"]:
+                return self.send(403, {"ok": False, "error": "нужен x-conn-token"})
+            return self.send(403, {"error": "нет токена"})
         conn = connctl.db()
         try:
             with conn.cursor() as cur:
                 data = self.body()
+
+                if len(parts) == 3 and parts[:2] == ["", "approvals"]:
+                    return self.decide(cur, parts[2], data)
 
                 if parts[:2] == ["", "invoke"]:
                     body = data if isinstance(data, dict) else {}

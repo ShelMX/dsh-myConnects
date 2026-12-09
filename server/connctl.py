@@ -1110,11 +1110,40 @@ def run_max_edit_message(secrets, params):
 
 
 def run_max_answer_callback(secrets, params):
-    # Гасит «часики» у инлайн-кнопки.
-    body = {"callback_id": str(params["callback_id"])}
-    if params.get("notification"):
-        body["notification"] = str(params["notification"])
-    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/answers", None, body)
+    """Гасит «часики» у инлайн-кнопки.
+
+    `POST /answers` принимает `callback_id` только query-параметром, а в теле —
+    `message` (NewMessageBody), `notify` и `format`. Раньше id уходил в тело, и
+    MAX на каждом нажатии отвечал `400 proto.payload: Missing required parameter:
+    callback_id`. Поля `notification` в текущей документации нет: тост в тело не
+    отправляем, иначе снова 400; пустое тело — валидный ответ на callback.
+    """
+    if "callback_id" not in params:
+        raise SystemExit("нужен callback_id — строка из updates[i].callback.callback_id")
+    cid = params["callback_id"]
+    if not isinstance(cid, str):
+        raise SystemExit("callback_id должен быть строкой, как в updates[i].callback.callback_id")
+    cid = cid.strip()
+    if not cid:
+        raise SystemExit("callback_id пустой — MAX не вызываем")
+    body = {}
+    message = params.get("message")
+    if message is not None:
+        if isinstance(message, str):
+            try:
+                message = json.loads(message)
+            except json.JSONDecodeError:
+                raise SystemExit("message — объект NewMessageBody или его JSON")
+        if not isinstance(message, dict):
+            raise SystemExit("message — объект NewMessageBody или его JSON")
+        body["message"] = message
+    if params.get("notify") is not None:
+        body["notify"] = bool(params["notify"])
+    if params.get("format"):
+        body["format"] = str(params["format"])
+    # notification (тост) документацией не предусмотрен — намеренно не отправляем.
+    code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/answers",
+                                {"callback_id": cid}, body)
     return 200 <= code < 300, f"max {code}: {json.dumps(data, ensure_ascii=False)[:200]}"
 
 
@@ -1440,8 +1469,13 @@ def _run_op(cur, conn: dict, op: dict, params: dict, origin: str, approval: str 
         (conn["id"], conn["provider"], op["op_id"], op["side"], status, code, origin,
          os.environ.get("USER", "?"), ms, approval))
     if approval:
-        cur.execute("update conn.approvals set status='approved', decided_at=now(), decided_via=%s, result=%s where id=%s",
-                    (origin, json.dumps({"ok": ok, "text": str(text)[:400]}, ensure_ascii=False), approval))
+        # Решение (кто и когда) уже записано тем, кто подтвердил; исполнение
+        # дописывает только результат. Раньше здесь перезаписывались
+        # decided_at/decided_via, и голос из HTTP-канала терялся.
+        cur.execute(
+            "update conn.approvals set result=%s, decided_at=coalesce(decided_at, now()), "
+            "decided_via=coalesce(decided_via, %s) where id=%s",
+            (json.dumps({"ok": ok, "text": str(text)[:400]}, ensure_ascii=False), origin, approval))
         cur.execute("update conn.calls set status=%s where approval_id=%s and status='approval_required'",
                     (status, approval))
     audit(cur, "invoke", conn["id"], {"op": op["op_id"], "side": op["side"], "ok": ok, "origin": origin, "ms": ms})
@@ -1478,6 +1512,57 @@ def cmd_invoke(cur, args) -> int:
     print(f"{'OK  ' if out.get('ok') else 'FAIL'} {out.get('op') or args.op}  {ms if ms is not None else ''} ms".rstrip())
     print(out.get("text") or out.get("error") or "")
     return 0 if out.get("ok") else 1
+
+
+APPROVAL_DECISIONS = {"approve": "approved", "deny": "denied"}
+
+
+def decide_approval(cur, approval: str, decision: str, via: str = "api") -> dict:
+    """Записать решение согласования из доверенного клиента (HTTP-путь).
+
+    Модель: решается только `pending`; голос фиксируется один раз (`decided_at`,
+    `decided_via`) и не перезаписывается; просроченное `pending` переводится в
+    `expired` и не исполняется. Это запись решения, а не разрешение на вызов:
+    `_run_op` по-прежнему требует `status='approved'`, поэтому здесь нельзя
+    «одобрить на повторе».
+
+    Возвращает `{"found", "status", "changed"}`; HTTP-коды и тексты — у conn_api.
+    """
+    new = APPROVAL_DECISIONS[decision]
+    cur.execute(
+        "select status, expires_at < now(), provider_code, op_id, connection_id::text "
+        "from conn.approvals where id = %s", (approval,))
+    row = cur.fetchone()
+    if not row:
+        return {"found": False}
+    status, past, provider, op_id, connection = row
+    if status == "pending" and past:
+        cur.execute("update conn.approvals set status='expired' where id=%s and status='pending'", (approval,))
+        changed = cur.rowcount == 1
+        if changed:
+            audit(cur, "approval.expired", connection, {"approval": approval, "via": "expiry"})
+        cur.connection.commit()
+        return {"found": True, "status": "expired", "changed": changed}
+    if status != "pending":
+        return {"found": True, "status": status, "changed": False}
+    cur.execute(
+        "update conn.approvals set status=%s, decided_at=now(), decided_via=%s "
+        "where id=%s and status='pending'", (new, via, approval))
+    changed = cur.rowcount == 1
+    if not changed:  # параллельное решение успело раньше — читаем, что записалось
+        cur.execute("select status from conn.approvals where id = %s", (approval,))
+        status = cur.fetchone()[0]
+        return {"found": True, "status": status, "changed": False}
+    audit(cur, f"approval.{new}", connection,
+          {"approval": approval, "op": f"{provider}.{op_id}", "via": via})
+    if new == "denied":
+        # Заявка в журнале закрывается отказом — иначе она навсегда осталась бы
+        # «approval_required», хотя решение уже принято.
+        cur.execute(
+            "update conn.calls set status='denied' where approval_id=%s "
+            "and status='approval_required'", (approval,))
+    cur.connection.commit()
+    return {"found": True, "status": new, "changed": True}
 
 
 def cmd_approve(cur, args) -> int:

@@ -16,6 +16,37 @@ curl -s -H "x-conn-token: $TOKEN" 127.0.0.1:8010/providers | head -c 200
 - A connection whose check failed twice in a row is reported by the panel badge
   and by the `memory-owed`-style notice in chat.
 
+## Approvals
+
+An irreversible call returns `{"ok": false, "status": "approval_required",
+"approval": "<id>"}`. The channel that asked shows the button; the decision is
+recorded through the same token as `/invoke`:
+
+```bash
+printf 'header = "x-conn-token: %s"\n' "$(cat ~/.dsh/conn/api-token)" \
+  | curl -sS -K - -X POST "127.0.0.1:8010/approvals/<id>" \
+      -H 'Content-Type: application/json' \
+      -d '{"decision": "approve", "via": "max"}'
+# {"ok": true, "id": "<id>", "status": "approved", "decided_via": "max"}
+```
+
+`decision` is `approve` or `deny`; `via` names the voice (`max`, `cli`, `api` by
+default). Repeating the same decision is idempotent (`ok:false`, `note:"уже
+решено"`); an opposite decision does not overwrite the first one; an expired
+pending approval answers `410` with `status:"expired"`. Deciding does not execute
+the operation — the channel retries `/invoke` with the same `approval`, and only
+`status='approved'` passes.
+
+## MAX callback answers
+
+`max.answer_callback` sends `callback_id` as a query parameter
+(`POST /answers?callback_id=<id>`), and the body carries only `message`,
+`notify` and `format`. The old code put the id into the JSON body, so MAX
+answered `400 proto.payload: Missing required parameter: callback_id` on every
+button press and the loading spinner never stopped. The `notification` toast
+field is not in the current MAX documentation and is not sent; an empty or
+non-string id is rejected before any HTTP call.
+
 ## Rotating a credential
 
 ```bash
