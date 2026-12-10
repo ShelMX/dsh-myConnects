@@ -105,6 +105,7 @@ if [[ "$OS" == "Darwin" ]]; then
 else
   UNIT_DIR="$HOME/.config/systemd/user"
   UNIT="$UNIT_DIR/dsh-conn.service"
+  MCP_UNIT="$UNIT_DIR/dsh-conn-mcp.service"
   LOG_DIR="$PREFIX/logs"
   API_LABEL=""
   MCP_LABEL=""
@@ -179,9 +180,10 @@ if ((DRY_RUN)); then
     echo "plist: $API_PLIST"
     echo "plist: $MCP_PLIST"
   else
-    echo "[6/8] логи $LOG_DIR, systemd --user dsh-conn.service"
+    echo "[6/8] логи $LOG_DIR, systemd --user dsh-conn.service и dsh-conn-mcp.service"
     echo "[7/8] панель: dsh plugin --profile $PROFILE add (fallback для CLI 0.1.x)"
     echo "unit: $UNIT"
+    echo "unit: $MCP_UNIT"
   fi
   echo "[8/8] scripts/verify.sh"
   exit 0
@@ -189,7 +191,7 @@ fi
 
 # ------------------------------------------------------------ предпроверки
 
-# D3: станция до A2 сама читала этот файл. Если DSN не задан, читаем его снова,
+# D3: установка до A2 сама читала этот файл. Если DSN не задан, читаем его снова,
 # одной функцией совместимости: иначе `git pull + restart` теряет склад.
 if [[ -z "${CONN_DSN:-}" && -z "${CONN_SUPABASE_ENV:-}" && -f "$LEGACY_SUPABASE_ENV" ]]; then
   export CONN_SUPABASE_ENV="$LEGACY_SUPABASE_ENV"
@@ -271,7 +273,8 @@ if [[ ! -f "$MARKER" ]]; then
 fi
 
 # D1/D3: сервис получает DSN из файла 0600, а не из plist/юнита. Если нового
-# источника нет, существующий conn.env не трогаем — это путь обновления станции.
+# источника нет, существующий conn.env не трогаем — это путь обновления
+# уже установленного экземпляра.
 write_conn_env() {
   local tmp="$CONN_ENV.tmp.$$"
   if [[ -n "${CONN_DSN:-}" ]]; then
@@ -494,31 +497,50 @@ install_launchd() {
 }
 
 restore_systemd_unit() {
-  # Вернуть прежний unit целиком: при сбое новый не должен остаться на диске.
+  # Вернуть прежние unit'ы целиком: при сбое новые не должны остаться на диске.
   if [[ -n "${UNIT_BACKUP:-}" && -f "$UNIT_BACKUP" ]]; then
     mv -f "$UNIT_BACKUP" "$UNIT"
-    systemctl --user daemon-reload >/dev/null 2>&1 || true
-    systemctl --user restart dsh-conn.service >/dev/null 2>&1 || true
   else
     systemctl --user disable --now dsh-conn.service >/dev/null 2>&1 || true
     rm -f "$UNIT"
-    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${MCP_UNIT:-}" ]]; then
+    if [[ -n "${MCP_UNIT_BACKUP:-}" && -f "$MCP_UNIT_BACKUP" ]]; then
+      mv -f "$MCP_UNIT_BACKUP" "$MCP_UNIT"
+    else
+      systemctl --user disable --now dsh-conn-mcp.service >/dev/null 2>&1 || true
+      rm -f "$MCP_UNIT"
+    fi
+  fi
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user restart dsh-conn.service >/dev/null 2>&1 || true
+  if [[ -n "${MCP_UNIT:-}" ]]; then
+    systemctl --user restart dsh-conn-mcp.service >/dev/null 2>&1 || true
   fi
 }
 
 install_systemd() {
   mkdir -p "$UNIT_DIR"
   local new_unit="$UNIT_DIR/dsh-conn.service.new.$$"
+  local new_mcp="$MCP_UNIT.new.$$"
   # Сначала рендер и проверка ExecStart: systemd не должен получить 203/EXEC.
   render "$APP_DIR/server/conn-api.service" "$new_unit"
+  render "$APP_DIR/server/conn-mcp.service" "$new_mcp"
   UNIT_BACKUP=""
+  MCP_UNIT_BACKUP=""
   if [[ -f "$UNIT" ]]; then
     UNIT_BACKUP="$UNIT.bak.$$"
     cp -p "$UNIT" "$UNIT_BACKUP"
   fi
+  if [[ -f "$MCP_UNIT" ]]; then
+    MCP_UNIT_BACKUP="$MCP_UNIT.bak.$$"
+    cp -p "$MCP_UNIT" "$MCP_UNIT_BACKUP"
+  fi
   mv -f "$new_unit" "$UNIT"
+  mv -f "$new_mcp" "$MCP_UNIT"
   systemctl --user daemon-reload >/dev/null 2>&1 || { restore_systemd_unit; fail "systemctl --user daemon-reload"; }
   systemctl --user enable dsh-conn.service >/dev/null 2>&1 || { restore_systemd_unit; fail "systemctl --user enable dsh-conn.service"; }
+  systemctl --user enable dsh-conn-mcp.service >/dev/null 2>&1 || { restore_systemd_unit; fail "systemctl --user enable dsh-conn-mcp.service"; }
   if ! err="$(systemctl --user restart dsh-conn.service 2>&1)"; then
     restore_systemd_unit
     rollback_app
@@ -534,7 +556,19 @@ install_systemd() {
     fi
     fail "conn-api не ответил /health за 15 с"
   fi
+  if ! err="$(systemctl --user restart dsh-conn-mcp.service 2>&1)"; then
+    restore_systemd_unit
+    rollback_app
+    fail "systemctl --user restart dsh-conn-mcp.service: ${err%%$'\n'*}"
+  fi
+  if ! wait_health health_mcp; then
+    journalctl --user -u dsh-conn-mcp.service -n 10 --no-pager >&2 2>/dev/null || true
+    restore_systemd_unit
+    rollback_app
+    fail "conn-mcp не ответил /health за 15 с"
+  fi
   if [[ -n "$UNIT_BACKUP" ]]; then rm -f "$UNIT_BACKUP"; fi
+  if [[ -n "$MCP_UNIT_BACKUP" ]]; then rm -f "$MCP_UNIT_BACKUP"; fi
 }
 
 # ------------------------------------------------------------ корневые сертификаты

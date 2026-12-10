@@ -1,0 +1,23 @@
+[Unit]
+Description=Connectors MCP server (agent tools)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# @…@ подставляет scripts/install.sh: каталог установки и его симлинк app.
+# MCP — отдельный процесс: `tools/list` строится из реестра на старте, а
+# перезапуск коннектора заставляет DSH-клиент переподключиться.
+Environment=HOME=%h
+Environment=CONN_HOME=@CONN_HOME@
+EnvironmentFile=-@PREFIX@/conn.env
+Environment=CONN_MCP_PORT=@MCP_PORT@
+WorkingDirectory=@APP@
+ExecStart=@VENV@/bin/python @APP@/server/mcp_server.py
+StandardOutput=append:@LOG_DIR@/mcp.log
+StandardError=append:@LOG_DIR@/mcp.err.log
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

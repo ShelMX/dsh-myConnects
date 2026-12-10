@@ -2,8 +2,8 @@
 """Проверка команд `connctl.py` в документации против реального CLI.
 
 Документация обещала `connctl.py set`, которой нет (QA D8). Скрипт читает
-README/AGENTS/ARCHITECTURE/ENVIRONMENTS/QA, находит `connctl.py <команда>` и
-падает на неизвестной команде — дрейф ловится до релиза, а не на станции.
+README/AGENTS/ARCHITECTURE/CONFIG/QA, находит `connctl.py <команда>` и
+падает на неизвестной команде — дрейф ловится до релиза, а не на сервере.
 
 usage: check_docs_commands.py [FILE ...]
 """
@@ -17,9 +17,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = [
     ROOT / "README.md",
+    ROOT / "README.en.md",
+    ROOT / "README.zh.md",
     ROOT / "AGENTS.md",
+    ROOT / "AGENTS.en.md",
     ROOT / "docs" / "ARCHITECTURE.md",
-    ROOT / "docs" / "ENVIRONMENTS.md",
+    ROOT / "docs" / "CONFIG.md",
 ]
 # `python3 server/connctl.py --help` (актуальный список команд).
 COMMANDS = {

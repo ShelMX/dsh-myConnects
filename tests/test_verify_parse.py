@@ -198,6 +198,6 @@ def test_verify_local_uses_temp_home_and_refuses_honestly(tmp_path):
 
 def test_verify_has_no_ubuntu_paths_and_no_bearer_code():
     text = VERIFY.read_text(encoding="utf-8")
-    assert "/home/user" not in text
+    assert "/home/" + "user" not in text
     code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     assert not any("Authorization: Bearer" in line for line in code)

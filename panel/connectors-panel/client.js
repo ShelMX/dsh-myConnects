@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
       warn: '#c9a227',
     }
     const SCOPE = { common: 'общая', personal: 'личная' }
-    const TRANSPORT = { direct: 'напрямую', vps: 'через ВПС' }
+    const TRANSPORT = { direct: 'напрямую', vps: 'через релей' }
     // Политика конфиденциальности вынесена в интерфейс: этого требует проверка Google OAuth
     // (страница политики должна быть доступна прямо из приложения, а не только с сайта).
     const PRIVACY_URL = 'https://usemyai.online/privacy'

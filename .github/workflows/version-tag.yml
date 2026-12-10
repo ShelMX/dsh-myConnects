@@ -1,0 +1,23 @@
+name: version-tag
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: версия, CHANGELOG и README согласованы (main)
+        if: startsWith(github.ref, 'refs/heads/')
+        run: python3 scripts/check_version.py .
+      - name: версия имеет тег, тег указывает на неё (tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python3 scripts/check_version.py . --require-tag

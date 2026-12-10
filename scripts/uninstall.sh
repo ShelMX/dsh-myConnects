@@ -113,6 +113,7 @@ if [[ "$OS" == "Darwin" ]]; then
   UNIT=""
 else
   UNIT="$HOME/.config/systemd/user/dsh-conn.service"
+  MCP_UNIT="$HOME/.config/systemd/user/dsh-conn-mcp.service"
   API_LABEL=""
   MCP_LABEL=""
   API_PLIST=""
@@ -143,7 +144,9 @@ if ((DRY_RUN)); then
     echo "plist: $MCP_PLIST"
   else
     echo "systemctl --user disable --now dsh-conn.service"
+    echo "systemctl --user disable --now dsh-conn-mcp.service"
     echo "unit: $UNIT"
+    echo "unit: $MCP_UNIT"
   fi
   echo "panel: dsh plugin --profile $PROFILE remove connectors-panel"
   if ((PURGE)); then
@@ -160,7 +163,8 @@ if [[ "$OS" == "Darwin" ]]; then
   rm -f "$API_PLIST" "$MCP_PLIST"
 else
   systemctl --user disable --now dsh-conn.service >/dev/null 2>&1 || true
-  rm -f "$UNIT"
+  systemctl --user disable --now dsh-conn-mcp.service >/dev/null 2>&1 || true
+  rm -f "$UNIT" "$MCP_UNIT"
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 fi
 

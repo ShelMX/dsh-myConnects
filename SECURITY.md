@@ -1,24 +1,44 @@
-# Security policy
+# Политика безопасности
 
-## Reporting
+## Как сообщить
 
-Open a private security advisory on GitHub. Do not open a public issue.
+Откройте приватный security advisory в GitHub. Публичный issue об уязвимости
+открывать нельзя: он раскрывает проблему раньше исправления.
 
-## Secret handling
+## Что считается секретом
 
-- Field values are encrypted with AES-256-GCM before they reach Postgres:
-  `enc:v1:<key id>:<iv>:<tag>:<data>`; the master key lives in
-  `~/.dsh/conn/master.key`, mode `0600`, never in git and never in the database.
-- The registry CLI prints field names and state; plaintext values are not printed
-  by the CLI at all.
-- The API requires `Bearer <CONN_API_TOKEN>` from `~/.dsh/conn/api-token`.
-- Approval tokens: HMAC-SHA256 over `(connection, operation, args fingerprint,
-  origin, exp)`, single use, 10 minutes.
-- CI runs `scripts/scan_secrets.py`; a match fails the build.
+- токены и ключи провайдеров (`BOT_TOKEN`, API-ключи, пароли приложений);
+- строки подключения с логином и паролем, приватные ключи SSH;
+- значения полей подключений: они шифруются AES-256-GCM
+  (`enc:v1:<key>:<iv>:<tag>:<data>`), ключ — `$CONN_HOME/master.key` (0600),
+  вне репозитория и вне базы;
+- `$CONN_HOME/api-token` — токен HTTP API и MCP.
 
-## Exposure
+## Что мы обещаем
 
-- `conn-api` listens on `127.0.0.1:8010` only; MCP on `127.0.0.1:8090`.
-- The panel reaches the API through the DSH host route, not directly from the
-  browser.
-- No inbound port is opened on the public interface by this repository.
+- Секреты не покидают машину владельца; в репозитории и в логах их нет. CLI
+  печатает имена полей и состояние, значения не печатает вообще.
+- `conn-api` слушает только `127.0.0.1:8010`, MCP — только `127.0.0.1:8090`;
+  наружу порты не открываются. Панель ходит к API через маршрут хоста DSH.
+- Запрос к MCP без `x-conn-token` получает `401`; сравнение токена —
+  constant-time.
+- Согласование необратимой операции — строка в базе, привязанная к подключению,
+  операции и каноническим параметрам. Она живёт час и расходуется атомарно один
+  раз; решение записывается через `POST /approvals/<id>` и не исполняет операцию
+  само.
+- Адрес релея и тенант базы — настройка владельца (`CONN_RELAY_*`,
+  `CONN_DB_USER`); без неё код отказывает, а не обращается к чужому адресу.
+- CI прогоняет `scripts/repo_secret_scan.py` и `scripts/scan_secrets.py`;
+  совпадение валит сборку. Найденный секрет публикуется следующим patch как
+  первая строка выпуска.
+
+## Что не считается уязвимостью
+
+- Локальный доступ к `master.key` или `api-token` у того же пользователя с
+  правами `0600`: это его машина и его ключи.
+- Подделка `x-conn-origin` локальным клиентом: это метаданные журнала, а не
+  авторизация.
+- Отказ службы без PostgreSQL: склад обязателен, `GET /health` честно отвечает
+  `503 {"store":"down"}`.
+- Ошибка провайдера, которую он отдаёт с HTTP 200 (`success:false`): это
+  обрабатываемая ошибка операции, а не уязвимость.

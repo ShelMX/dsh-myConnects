@@ -59,7 +59,7 @@ def _wait_pg(dsn: str, process: subprocess.Popen) -> None:
 
 @pytest.fixture(scope="module")
 def pg(tmp_path_factory):
-    """Временный кластер Postgres в /tmp: живая БД станции не трогается."""
+    """Временный кластер Postgres в /tmp: живая БД сервера не трогается."""
     initdb = shutil.which("initdb")
     postgres = shutil.which("postgres")
     if not initdb or not postgres:
@@ -165,10 +165,10 @@ def _post(api, path: str, payload: dict, token: str | None = None) -> tuple[int,
         return exc.code, json.loads(exc.read())
 
 
-def _request_approval(pg, origin: str = "max") -> str:
+def _request_approval(pg, origin: str = "max", params: dict | None = None) -> str:
     """Заявка через настоящий `_run_op`: pending-строка и запись в conn.calls."""
     with pg["connection"].cursor() as cur:
-        out = connctl.invoke_op(cur, pg["connection_id"], "echo", {}, origin, None)
+        out = connctl.invoke_op(cur, pg["connection_id"], "echo", params or {}, origin, None)
     assert out["status"] == "approval_required", out
     return out["approval"]
 
@@ -337,7 +337,8 @@ def test_invoke_after_approve_passes_gate_over_http(pg, api):
 # --- (ж) после approve invoke выполняет операцию ------------------------------
 
 def test_invoke_after_approve_executes(pg, api, monkeypatch):
-    approval = _request_approval(pg)
+    # Заявка привязана к параметрам: подтверждаем и повторяем один и тот же вызов.
+    approval = _request_approval(pg, params={"x": "1"})
     status, body = _post(api, f"/approvals/{approval}",
                          {"decision": "approve", "via": "max"}, api["token"])
     assert status == 200 and body["status"] == "approved"

@@ -1,11 +1,12 @@
-"""Единый источник настроек коннектора (шаг A2).
+"""Единый источник настроек коннектора.
 
 Порядок разрешения каждого значения: переменная окружения → `~/.dsh/conn/conn.json`
-→ умолчание. Репозиторный `.env` не читается: он бывает чужим (Supabase-стек на
-станции), и подхватывать из него DSN — ровно та ошибка, которую A2 убирает.
+→ умолчание. Репозиторный `.env` не читается: он бывает чужим (файл стека
+Supabase), и подхватывать из него DSN — ровно та ошибка, которую убирает это
+разделение.
 
-Никаких абсолютных путей станции здесь нет: путь к приложению — каталог `server/`,
-путь к домашнему складу — `CONN_HOME` или `~/.dsh/conn`.
+Никаких абсолютных путей конкретной машины здесь нет: путь к приложению —
+каталог `server/`, путь к домашнему складу — `CONN_HOME` или `~/.dsh/conn`.
 """
 
 from __future__ import annotations
@@ -144,6 +145,30 @@ def socks() -> str:
     return DEFAULTS["socks"]
 
 
+def relay() -> dict | None:
+    """Релей для загрузок, которым провайдер отказывает с адреса сервера.
+
+    Порядок: `CONN_RELAY_HOST` / `CONN_RELAY_USER` / `CONN_RELAY_PORT` /
+    `CONN_RELAY_KEY` / `CONN_RELAY_SCRIPT` → `conn.json:relay{…}` → `None`
+    (релей не настроен). Адрес и ключ задаёт владелец: умолчаний нет, иначе
+    установка одного человека ходила бы на чужой сервер.
+    """
+    data = _from_json(_conn_json(), "relay")
+    data = data if isinstance(data, dict) else {}
+    host = _env("CONN_RELAY_HOST") or data.get("host")
+    user = _env("CONN_RELAY_USER") or data.get("user")
+    if not host or not user:
+        return None
+    key = _env("CONN_RELAY_KEY") or data.get("key")
+    return {
+        "host": str(host),
+        "user": str(user),
+        "port": str(_env("CONN_RELAY_PORT") or data.get("port") or "22"),
+        "key": str(key) if key else None,
+        "script": str(_env("CONN_RELAY_SCRIPT") or data.get("script") or "~/max_upload.py"),
+    }
+
+
 def schema_file() -> Path:
     """Схема склада, которую применяет `connctl.py migrate`.
 
@@ -155,19 +180,19 @@ def schema_file() -> Path:
 
 
 def supabase_env() -> Path | None:
-    """Путь к `.env` Supabase-стека, если он задан явно (`CONN_SUPABASE_ENV`).
+    """Путь к `.env` стека Supabase, если он задан явно (`CONN_SUPABASE_ENV`).
 
-    Нужен только на станции и только пока `CONN_DSN` не задан; на маке не используется.
+    Нужен только пока `CONN_DSN` не задан; на машине с готовым DSN не читается.
     """
     env = _env("CONN_SUPABASE_ENV")
     return Path(env) if env else None
 
 
 def legacy_supabase_env() -> Path | None:
-    """D3: старый дом DSN на станции — `$HOME/supabase-docker/supabase/docker/.env`.
+    """D3: старый дом DSN — `$HOME/supabase-docker/supabase/docker/.env`.
 
     До A2 сервис читал этот файл сам. Путь собран от `HOME`, а не абсолютом
-    станции: на маке такого файла нет, и функция возвращает `None`.
+    конкретной машины: если такого файла нет, функция возвращает `None`.
     """
     path = Path.home() / "supabase-docker" / "supabase" / "docker" / ".env"
     return path if path.exists() else None

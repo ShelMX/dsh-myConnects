@@ -11,6 +11,12 @@ server/venv/
 __pycache__/
 *.pyc
 node_modules/
+venv/
+.venv/
+.pytest_cache/
+.coverage
+*.dump
+*.sql.gz
 data/
 logs/
 .DS_Store

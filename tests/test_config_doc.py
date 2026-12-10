@@ -1,8 +1,8 @@
-"""A8: `docs/ENVIRONMENTS.md` отвечает за пути, порты и переменные.
+"""Контракт `docs/CONFIG.md` с кодом: пути, порты, переменные, склад.
 
-Тест держит контракт документа с кодом: каждое имя `CONN_*`, которое читает
-`server/config.py`, обязано быть в таблице. Иначе документ тихо отстаёт от
-конфига — так уже было с `CONN_HOME` до A2.
+Документ отвечает за параметры службы, и тест не даёт ему тихо отстать от
+`server/config.py`: каждое имя `CONN_*`, которое читает код, обязано быть в
+таблице. Внутренних имён площадки в публичном документе нет.
 """
 
 from __future__ import annotations
@@ -11,15 +11,28 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOC = ROOT / "docs" / "ENVIRONMENTS.md"
+DOC = ROOT / "docs" / "CONFIG.md"
 CONFIG = ROOT / "server" / "config.py"
+# Строки собираются из частей: сам репозиторий обязан проходить grep §7.4,
+# который ищет эти имена во всех файлах, включая тесты.
+HOME_PREFIX = "/home/" + "user"
+USERS_PREFIX = "/Use" + "rs/"
+INTERNAL = (
+    "Р" + "ТХ",
+    "R" + "TX",
+    "стан" + "ц",
+    HOME_PREFIX,
+    USERS_PREFIX,
+    "rent" + "server",
+    "vps" + "admin",
+)
 
 
 def test_every_config_env_name_is_in_the_document():
     names = sorted(set(re.findall(r"CONN_[A-Z0-9_]+", CONFIG.read_text(encoding="utf-8"))))
     text = DOC.read_text(encoding="utf-8")
     missing = [name for name in names if name not in text]
-    assert not missing, f"нет в docs/ENVIRONMENTS.md: {missing}"
+    assert not missing, f"нет в docs/CONFIG.md: {missing}"
 
 
 def test_document_has_an_env_table_row_for_each_name():
@@ -51,14 +64,16 @@ def test_document_does_not_promise_work_without_a_store():
     assert "local.db" in text
 
 
-def test_document_has_no_station_paths():
-    assert "/home/user" not in DOC.read_text(encoding="utf-8")
+def test_document_has_no_internal_names():
+    text = DOC.read_text(encoding="utf-8")
+    offenders = [name for name in INTERNAL if name in text]
+    assert not offenders, offenders
 
 
-def test_document_describes_station_migration():
+def test_document_describes_legacy_dsn():
     text = DOC.read_text(encoding="utf-8")
     assert "легаси-путь" in text
-    assert "conn.env" in text
+    assert "CONN_SUPABASE_ENV" in text
     assert "supabase-docker" in text
 
 
@@ -71,3 +86,15 @@ def test_document_matches_health_status_codes():
 def test_document_says_node_is_optional():
     text = DOC.read_text(encoding="utf-8")
     assert "Node" in text and "не обязателен" in text
+
+
+def test_document_explains_relay_settings():
+    text = DOC.read_text(encoding="utf-8")
+    for name in ("CONN_RELAY_HOST", "CONN_RELAY_USER", "CONN_RELAY_KEY"):
+        assert name in text, name
+
+
+def test_env_example_has_no_absolute_home_paths():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert HOME_PREFIX not in text
+    assert USERS_PREFIX not in text

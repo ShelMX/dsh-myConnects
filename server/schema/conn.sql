@@ -74,7 +74,8 @@ CREATE TABLE conn.approvals (
     decided_at timestamp with time zone,
     decided_via text,
     result jsonb,
-    CONSTRAINT approvals_origin_check CHECK ((origin = ANY (ARRAY['chat'::text, 'telegram'::text, 'max'::text, 'cli'::text]))),
+    consumed_at timestamp with time zone,
+    CONSTRAINT approvals_origin_check CHECK ((origin = ANY (ARRAY['chat'::text, 'telegram'::text, 'max'::text, 'cli'::text, 'mcp'::text, 'tool'::text]))),
     CONSTRAINT approvals_side_check CHECK ((side = ANY (ARRAY['read'::text, 'write'::text, 'irreversible'::text]))),
     CONSTRAINT approvals_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'denied'::text, 'expired'::text])))
 );

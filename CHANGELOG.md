@@ -3,6 +3,87 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.12.0] — 2026-12-10
+
+Номер: minor — операции коннектора стали инструментами агента, а согласование
+необратимых операций — настоящим одноразовым гейтом; закрыты дефекты
+безопасности в настройках и документации.
+
+Принято: Ubuntu 24.04 и macOS, 2026-12-10, владелец.
+
+### Добавлено
+
+- **MCP-каталог из реестра.** На каждую исполняемую операцию объявляется
+  инструмент `conn_<провайдер>_<операция>`, управление подключениями —
+  `connections_*`; операции без исполнителя не публикуются. Схема инструмента —
+  объединение объявленных параметров и фактических параметров исполнителя плюс
+  `connection` и `approval` для необратимых; лишний или пропущенный параметр
+  отклоняется до исполнителя.
+- **Политика публикации инструментов:** `CONN_MCP_EXPOSE`
+  (`default|safe|all|compat|<provider>|op:<provider>.<op>`), `CONN_MCP_HIDE`
+  (старое/новое имя, `provider.op`, `provider:op`), `CONN_MCP_LEGACY`
+  (`aliases|list|all`). Старые имена остаются псевдонимами для `tools/call`.
+- **`POST /mcp` требует токен** `x-conn-token` — тот же, что у `/invoke`;
+  сравнение constant-time, без токена `401`.
+- **`x-conn-origin`** (`tool`, `mcp`, `max`, `cli`, `chat`, `telegram`) пишется в
+  журнал вызовов и заявок согласования; неизвестное значение считается `mcp` с
+  пометкой `bad_origin`.
+- **`GET /operations`** отдаёт `implemented` и `tool` — панель и документация
+  показывают, что действительно исполняется.
+- **Linux: служба MCP.** Установщик ставит, включает и проверяет две службы
+  (API и MCP) так же, как два LaunchAgent на macOS; удаление снимает обе.
+- `connctl.py --version` печатает номер из единственного источника.
+
+### Исправлено
+
+- **Схема инструмента не отрезает параметры исполнителя:** `max.edit_message`
+  принимает `attachments` (строка `"[]"` снимает инлайн-клавиатуру),
+  `max.send_message` — `reply_to`, `notify`, `attachments`, `max.send_media` —
+  `paths`, `answer_callback` — `message`/`notify`/`format`. Требование `path` у
+  отправки медиа снято (есть `paths`), у `send_email` — `html` (есть `text`).
+- **`tools/list` не дублирует старые имена:** `CONN_MCP_LEGACY=list|all`
+  принимается ради старых профилей, но список всегда канонический;
+  хешированные имена вида `max_send_message_<12hex>` больше не появляются.
+- **Согласование (G1–G3):** заявка привязана к подключению, операции и
+  каноническим параметрам, проверяет срок и расходуется атомарно один раз.
+  Просрочка, чужие параметры, отказ и повтор дают `approval_invalid`.
+- **Подготовка вызова** не подмешивает JSON Schema (`type`, `properties`,
+  `required`) в параметры исполнителя и в снимок согласования.
+- **`migrate`** применяет основную схему и идемпотентные миграции, включая
+  заявки согласования и их привязку.
+
+### Безопасность
+
+- Из кода убраны умолчания с чужими адресами и именами: публичный IP сервера,
+  служебное имя пользователя SSH и имя тенанта базы. Адрес релея, SSH-хост,
+  пользователь, ключ и тенант базы берутся из настроек (`CONN_RELAY_*`,
+  `CONN_DB_*`); без них операция отказывает с понятным текстом. В примерах —
+  `<user>@<host>` и `postgres.tenant`.
+- Тексты транспорта называют сервер релеем, а не прежней аббревиатурой; адрес
+  берётся из настройки.
+- Из публичного каталога документации убраны внутренние записки об окружении и
+  реализации согласования; их место — рабочий воркспейс владельца.
+
+### Документация
+
+- `README.md` — русский канон; английский перевод — `README.en.md`, китайский —
+  `README.zh.md`; в каждом переключатель ru/en/zh. Номера версий в README нет.
+- `AGENTS.md` — русский, восемь разделов; английский — `AGENTS.en.md`. Правило:
+  правки одного рабочего дня выходят одним выпуском.
+- `SECURITY.md` — русский, английский — `SECURITY.en.md`.
+- `docs/CONFIG.md` — публичная настройка: пути, порты, переменные, релей, склад,
+  секреты.
+
+### Изменено
+
+- **Версия в одном месте.** Номер хранится в `server/__version__.py`; заголовок
+  выпуска, тег `vX.Y.Z` и этот номер обязаны совпадать. Рабочий процесс
+  `version-tag.yml` проверяет версию, тег на коммите с этой версией, заголовок
+  `## [X.Y.Z]` со строкой «Номер:», раздел `[Unreleased]` и отсутствие номера в
+  README.
+
 ## [0.11.1] — 2026-12-09
 
 Номер: patch — ошибка MAX, пришедшая с HTTP 200 (`success:false`), считалась
@@ -66,8 +147,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   и в тело не отправляется. Пустой или нестроковый id отклоняется до вызова MAX.
 - `tests/test_max_callback.py` — фейковый MAX: id в query, в теле нет
   `callback_id` и неизвестных полей, пустой id не вызывает HTTP, `200` →
-  `ok:true`. `docs/OPERATIONS.md` и `docs/IMPL-connector-approval-http.md` —
-  запись о причине и симптоме.
+  `ok:true`. `docs/OPERATIONS.md` — запись о причине и симптоме.
 
 ## [0.10.5] — 2026-12-08
 
@@ -93,7 +173,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.10.3] — 2026-12-08
 
-Номер: patch — проверка MAX на маке падала на сертификате, хотя сеть и ключ были в порядке.
+Номер: patch — проверка MAX на macOS падала на сертификате, хотя сеть и ключ были в порядке.
 
 ### Added
 - `server/certs/russian-trusted-root.pem` — корень Минцифры (CA:TRUE): `platform-api2.max.ru`,
@@ -103,7 +183,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `caBundle` в `conn.json`, если ключа ещё нет. Тесты `tests/test_ca_bundle.py`.
 
 ### Fixed
-- Проверка провайдера на маке отдавала `сеть: curl: (60) SSL certificate problem: unable to
+- Проверка провайдера на macOS отдавала `сеть: curl: (60) SSL certificate problem: unable to
   get local issuer certificate`. После сборки бандла тот же запрос доходит до API и честно
   отвечает `HTTP 200` (настоящий токен) или `HTTP 401` (неверный).
 
@@ -123,9 +203,9 @@ macos-задание теперь запускается вручную.
 отказывал, потому что схемы не было в репозитории; ошибок поведения не меняли.
 
 ### Added
-- `server/schema/conn.sql` — схема `conn` (11 таблиц), снятая дампом со станции, без
+- `server/schema/conn.sql` — схема `conn` (11 таблиц), снятая дампом с рабочей базы, без
   грантов ролям Supabase: теперь `connctl.py migrate` на пустой базе работает из репозитория.
-- `CONN_SCHEMA_FILE` — переопределение пути схемы (тестам и упаковке); строка в `docs/ENVIRONMENTS.md`.
+- `CONN_SCHEMA_FILE` — переопределение пути схемы (тестам и упаковке); описано в `docs/CONFIG.md`.
 
 ### Fixed
 - `connctl.py init` сеет строку `conn.users` (`owner`) идемпотентно: `conn.connections.owner_user` —
@@ -186,7 +266,7 @@ macos-задание теперь запускается вручную.
 - Два LaunchAgent (`server/launchd/*.plist.in`) с обёртками, которые считают 503
   живой службой, а занятый порт — «уже запущено»; `scripts/uninstall.sh`.
 - CI-матрица `ubuntu-latest` + `macos-14`, `plutil -lint` только на macOS.
-- `docs/ENVIRONMENTS.md` — ОС, пути, порты, переменные, миграция станции.
+- `docs/CONFIG.md` — ОС, пути, порты, переменные, миграция установки.
 
 ### Changed
 - Импорты `psycopg2`, `cryptography`, `yaml` — ленивые: `import connctl` работает без
@@ -199,77 +279,6 @@ macos-задание теперь запускается вручную.
 
 ### Fixed
 - `send_action` коды MAX, `--purge` не может удалить `~/.dsh`, откат plist на macOS.
-
-## [Unreleased]
-
-### Added
-- `send_message` without `chat_id` uses `settings.default_chat_id` of the connection —
-  that is how a schedule sends a message to the owner without repeating the chat id.
-- `secrets_of` merges connection settings into the executor context (never into the journal).
-
-### Added
-- **MAX Bot API — full surface (21 operations).** `get_me`, `get_updates`, `get_messages`,
-  `get_message`, `get_chat`, `get_chat_members`, `get_chat_admins`, `get_subscriptions`,
-  `send_message` (format/reply_to/notify), `send_media` (image/file/sticker/audio via
-  `POST /uploads` + `POST /messages`), `edit_message`, `send_action`, `answer_callback`,
-  `set_commands`, `pin_message`, `subscribe`, plus irreversible `delete_message`,
-  `unsubscribe`, `remove_member`, `leave_chat` and `get_video`.
-- TLS: `platform-api2.max.ru` verified against the Russian Trusted Root CA
-  (`/home/user/conn/russian_trusted_root_ca.pem`), with `platform-api.max.ru` as fallback.
-- `conn.allowlist` — the bot answers only to user ids the owner added; the bridge checks it.
-- `connctl.py list|show|ops --json` — machine-readable output so an agent on the station
-  can discover capabilities itself.
-
-### Fixed
-- Dead documentation links replaced with verified ones (curl -L, 2026-12-07):
-  ``yandex.ru/dev/calendar``, ``dev/imap``, ``dev/xml`` → the pages that exist
-  (support/calendar, support/mail, cloud search-api). ``travelpayouts`` article → section root.
-- Providers may now be marked ``available: false``: the catalog keeps them for reference
-  and the panel shows «недоступно» instead of pretending the integration works
-  (Яндекс Путешествия).
-
-### Added
-- `connctl.py report` — матрица обкатки: сколько операций объявлено у каждого
-  провайдера (read/write/irreversible), сколько вызовов уже прошло и с каким
-  исходом. Это стартовая точка для «обкатки» коннекта.
-- Migration 012 fills operations for Google Drive, Calendar, Яндекс Диск,
-  Директ, Поиск/Wordstat, Яндекс Календарь и ВПС (24 операции; всего 50), and adds
-  `conn.providers.ops_note` for providers whose contract is not verified yet
-  (Яндекс Маркет, Яндекс Путешествия) — вместо выдуманных методов.
-
-### Added
-- `connctl.py invoke <connection> <op> --param k=v --origin chat|telegram|max`:
-  executes a declared operation, checks the published service limit against the
-  journal, and for `irreversible` operations asks for approval **in the channel the
-  request came from** (`--origin`). `connctl.py approve <id> [--deny]` decides it.
-- Executors: `github.push`, `github.list_repos`, `github.create_repo`,
-  `github.create_release`, `telegram-bots.send_message`, `max-bots.send_message`,
-  `brevo.send_email`. Others answer «исполнитель ещё не реализован» instead of
-  pretending to work.
-- Migration 011: `conn.approvals` (origin, expires in an hour, one-shot) and
-  `conn.calls.approval_id`.
-
-### Added
-- `connctl.py push --dir <repo>`: pushes commits to GitHub through the connector —
-  the token is used inside one call and never leaves the registry. Default
-  connection resolves by label (`github:git`), so `--connection` may be omitted.
-- Connection lookup accepts a bare label («git»), not only `id` and `provider:label`.
-
-### Added
-- `conn.operations` and the manifest of operations per provider: `read`, `write`
-  or `irreversible`, a JSON-schema of parameters, and the service limit published
-  in the provider documentation with the date it was checked (26 operations across
-  10 providers).
-- `conn.calls` — one journal row per call (status, code, request id, origin, ms).
-- `connctl.py ops [provider]` and `GET /operations?provider=` list what a
-  connection is allowed to do.
-- The panel shows the operations of the selected provider with their side and
-  published limit.
-
-### Added
-- `conn.providers.docs_url`, `support_url`, `support_note`: every provider names
-  its API documentation and the way to reach technical support; the panel shows
-  both links in the catalog and in the connection card.
 
 ## [0.1.0] — 2026-12-07
 

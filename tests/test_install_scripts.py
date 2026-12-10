@@ -86,8 +86,30 @@ def test_install_dry_run_linux_branch_reports_systemd_unit(tmp_path):
     assert len([line for line in output.splitlines() if line.startswith("[")]) == 8
     assert not [line for line in output.splitlines() if line.startswith("plist:")]
     units = [line for line in output.splitlines() if line.startswith("unit:")]
-    assert len(units) == 1, output
-    assert str(tmp_path / ".config" / "systemd" / "user") in units[0]
+    assert len(units) == 2, output
+    assert all(str(tmp_path / ".config" / "systemd" / "user") in line for line in units)
+    assert any("dsh-conn.service" in line and "dsh-conn-mcp" not in line for line in units)
+    assert any("dsh-conn-mcp.service" in line for line in units)
+
+
+def test_install_systemd_renders_both_api_and_mcp_units():
+    """R9T5/G10: на Linux MCP — такой же юнит, как API, а не ручной запуск."""
+    block = _function_block(INSTALL, "install_systemd")
+    assert "conn-api.service" in block
+    assert "conn-mcp.service" in block
+    assert "enable dsh-conn-mcp.service" in block
+    assert "restart dsh-conn-mcp.service" in block
+    assert "health_mcp" in block
+    unit = (ROOT / "server" / "conn-mcp.service").read_text(encoding="utf-8")
+    assert "ExecStart=@VENV@/bin/python @APP@/server/mcp_server.py" in unit
+    assert "CONN_MCP_PORT=@MCP_PORT@" in unit
+    assert "Environment=CONN_HOME=@CONN_HOME@" in unit
+
+
+def test_uninstall_removes_mcp_unit_on_linux():
+    text = UNINSTALL.read_text(encoding="utf-8")
+    assert "dsh-conn-mcp.service" in text
+    assert 'rm -f "$UNIT" "$MCP_UNIT"' in text
 
 
 def test_install_help_lists_flags(tmp_path):
@@ -208,7 +230,7 @@ def test_install_reports_health_503_as_store_down(tmp_path):
         server.server_close()
 
 
-# ------------------------------------------------- D3: легаси-путь на станции
+# ------------------------------------------------- D3: легаси-путь установки
 
 def test_install_dry_run_reports_legacy_supabase_env(tmp_path):
     legacy = tmp_path / "supabase-docker" / "supabase" / "docker" / ".env"

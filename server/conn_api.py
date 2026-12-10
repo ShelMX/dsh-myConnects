@@ -66,19 +66,28 @@ def providers(cur) -> list[dict]:
 
 
 def operations(cur, provider: str = "") -> list[dict]:
-    """Объявленные операции: сторона, параметры и лимит сервиса из документации."""
-    sql = ("select provider_code, op_id, title, side, params, service_limit, "
-           "coalesce(docs_anchor,''), coalesce(to_char(checked_on,'YYYY-MM-DD'),'') from conn.operations")
+    """Объявленные операции: сторона, параметры и лимит сервиса из документации.
+
+    `implemented` и `tool` считаются здесь, а не в README/панели: иначе клиент
+    повторяет правило «есть исполнитель» и расходится с сервером.
+    """
+    sql = ("select o.provider_code, o.op_id, o.title, o.side, o.params, o.service_limit, "
+           "coalesce(o.docs_anchor,''), coalesce(to_char(o.checked_on,'YYYY-MM-DD'),''), "
+           "coalesce(p.capabilities, '{}'::jsonb) "
+           "from conn.operations o join conn.providers p on p.code = o.provider_code")
     args = ()
     if provider:
-        sql += " where provider_code = %s"
+        sql += " where o.provider_code = %s"
         args = (provider,)
-    sql += " order by provider_code, case side when 'irreversible' then 0 when 'write' then 1 else 2 end, op_id"
+    sql += (" order by o.provider_code, case o.side when 'irreversible' then 0 "
+            "when 'write' then 1 else 2 end, o.op_id")
     cur.execute(sql, args)
     return [
         {"provider": p, "id": op, "title": title, "side": side, "params": params or {},
-         "limit": limit or {}, "docs": docs, "checked": checked}
-        for p, op, title, side, params, limit, docs, checked in cur.fetchall()
+         "limit": limit or {}, "docs": docs, "checked": checked,
+         "implemented": (p, op) in connctl.EXECUTORS,
+         "tool": connctl.tool_name(p, op, capabilities) if (p, op) in connctl.EXECUTORS else ""}
+        for p, op, title, side, params, limit, docs, checked, capabilities in cur.fetchall()
     ]
 
 

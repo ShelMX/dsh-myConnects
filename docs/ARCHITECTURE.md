@@ -64,17 +64,65 @@ Codes: `auth`, `forbidden`, `not_found`, `validation`, `rate_limited`, `budget`,
 
 ## Approvals
 
-`invoke` returns `{ ok: false, error: { code: "approval_required",
-approval: { token, origin, expires_at } } }`. The channel adapter that issued the
-call shows the confirmation; `conn_approve(token)` resumes the same call. The
-token is bound to the fingerprint of `(connection, operation, args, origin)` and
-cannot be replayed elsewhere.
+`invoke` returns `{ "ok": false, "status": "approval_required", "approval": "<uuid>",
+"expires": "<timestamp>", "op": "<op>", "side": "irreversible" }` and writes one
+`conn.approvals` row (`pending`) plus one `conn.calls` row (`approval_required`).
+The channel that issued the call shows the request; a human decides through
+`POST /approvals/<id>` (`decision`, `via`) or `connctl.py approve <id>`. There is
+no agent-facing “approve” tool: the agent must not approve for itself.
+
+The approval is a database row, not a signed token. Execution checks one atomic
+statement:
+
+```
+status = 'approved'
+and consumed_at is null
+and expires_at > now()
+and connection_id / provider_code / op_id / params match the request
+```
+
+`params` is the canonical snapshot after defaults and integer coercion **without**
+the JSON Schema keywords (`type`, `properties`, `required`). The winning call sets
+`consumed_at = now()` before the executor runs; a second parallel call waits on the
+row lock and then fails. A failed executor still consumes the approval. Mismatch,
+expiry, denial and reuse return `status: "approval_invalid"` with a reason.
+`origin` is audit metadata (`tool`, `mcp`, `max`, `cli`, `chat`, `telegram`), not
+authorization.
 
 ## MCP
 
-`127.0.0.1:8090`, one bearer per client, allowlist of tools per client, every call
-journaled. Tools: `conn_list`, `conn_describe`, `conn_call`, `conn_approve`,
-`conn_job_status`, `conn_cancel`.
+`127.0.0.1:8090/mcp`, JSON-RPC 2.0 over HTTP (`initialize`, `tools/list`,
+`tools/call`). The catalogue is built at process start from `conn.operations`,
+`conn.providers.capabilities` and `connctl.EXECUTORS`:
+
+- one tool per **executable** operation, raw name `conn_<provider>_<op>` (only
+  `[a-z0-9_]`); registry management is `connections_*`;
+- `inputSchema` is the declared operation schema merged with the parameters the
+  executor actually reads (`connctl.EXECUTOR_PARAMS`: `attachments`, `reply_to`,
+  `notify`, `paths`, `message`, …), plus `connection` and, for irreversible
+  operations, `approval`; `additionalProperties: false` turns an extra argument
+  into `invalid_params` before the executor;
+- visibility: `CONN_MCP_EXPOSE` (`default`/`safe`/`all`/provider/`op:...`) and
+  `CONN_MCP_HIDE`; operations without an executor are never published;
+- old raw names (`connections.list`, `max.edit_message`, …) are aliases for
+  `tools/call` only; `tools/list` always returns the canonical names, including
+  when an old profile still carries `CONN_MCP_LEGACY=list|all`;
+- every request carries `x-conn-token` (the same token as `/invoke`, from
+  `$CONN_HOME/api-token`); missing or wrong token is `401`. `GET /health` is an
+  unauthenticated liveness probe and returns only the visible tool count;
+- `x-conn-origin` sets the journal `origin`; the value is validated by a whitelist
+  and falls back to `mcp` with a `bad_origin` log line.
+
+Restarting the connector closes the MCP transport; the DSH client reconnects and
+re-reads `tools/list`, so a new operation appears without reinstalling the DSH
+plugin. `notifications/tools/list_changed` is not implemented in 0.12.0: the
+server is a plain POST handler without SSE, and a restart is the documented
+refresh path. Tool list, schemas and the naming contract are in
+`docs/MCP-TOOLS.md`; the agent calls these tools instead of `connctl.py` in bash.
+
+The connector does **not** implement `conn_approve`, `conn_job_status` or
+`conn_cancel`. Approval stays a human decision; the four `max_*` tools of the MAX
+plugin are context adapters and remain outside this catalogue.
 
 ## What is deliberately absent
 

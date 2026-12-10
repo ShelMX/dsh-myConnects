@@ -45,11 +45,19 @@ def test_help_without_optional_dependencies(tmp_path):
 
 
 def test_db_without_psycopg2_is_one_line(tmp_path):
-    result = _run(
-        "import sys; sys.path.insert(0, 'server'); import connctl; connctl.db()",
-        tmp_path,
-        CONN_DSN="postgresql://user@127.0.0.1:5432/db",
-    )
+    code = """
+import builtins, sys
+real_import = builtins.__import__
+def blocked(name, *args, **kwargs):
+    if name == "psycopg2" or name.startswith("psycopg2."):
+        raise ModuleNotFoundError("No module named 'psycopg2'")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = blocked
+sys.path.insert(0, "server")
+import connctl
+connctl.db()
+"""
+    result = _run(code, tmp_path, CONN_DSN="postgresql://user@127.0.0.1:5432/db")
     assert result.returncode != 0
     assert "нужен psycopg2" in result.stderr
     assert "Traceback" not in result.stderr
@@ -81,11 +89,19 @@ sys.exit(3)
 
 
 def test_cli_without_psycopg2_has_no_traceback(tmp_path):
-    env = dict(os.environ, HOME=str(tmp_path), CONN_DSN="postgresql://user@127.0.0.1:5432/db")
-    result = subprocess.run(
-        [sys.executable, "server/connctl.py", "providers"],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
-    )
+    code = """
+import builtins, runpy, sys
+real_import = builtins.__import__
+def blocked(name, *args, **kwargs):
+    if name == "psycopg2" or name.startswith("psycopg2."):
+        raise ModuleNotFoundError("No module named 'psycopg2'")
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = blocked
+sys.path.insert(0, "server")
+sys.argv = ["connctl.py", "providers"]
+runpy.run_path("server/connctl.py", run_name="__main__")
+"""
+    result = _run(code, tmp_path, CONN_DSN="postgresql://user@127.0.0.1:5432/db")
     output = result.stdout + result.stderr
     assert result.returncode != 0
     assert "нужен psycopg2" in output

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""connctl — реестр подключений к внешним сервисам на станции.
+"""connctl — реестр подключений к внешним сервисам.
 
-Секреты шифруются AES-256-GCM ключом из ~/.dsh/.credentials.yaml (refs.
-CONNECTORS_MASTER_KEY) и лежат в базе только шифртекстом. Расшифровка — здесь,
+Секреты шифруются AES-256-GCM ключом из `$CONN_HOME/master.key` (или
+`CONN_MASTER_KEY`) и лежат в базе только шифртекстом. Расшифровка — здесь,
 в базе ключа нет.
 
     connctl.py providers
@@ -34,11 +34,13 @@ import subprocess
 import sys
 import time
 import urllib.error
+import uuid
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import config
+from __version__ import __version__
 
 # Необязательные зависимости (psycopg2, cryptography, PyYAML) импортируются
 # внутри функций: `connctl --help` и `import connctl` работают на машине без них,
@@ -172,7 +174,7 @@ def hint_of(value: str) -> str:
 def dsn() -> str:
     if os.environ.get("CONN_DSN"):
         return os.environ["CONN_DSN"]
-    password = None
+    password = os.environ.get("CONN_DB_PASSWORD")
     env_path = config.supabase_env()
     legacy = False
     if env_path is None:
@@ -183,17 +185,22 @@ def dsn() -> str:
     if env_path is not None:
         if not env_path.exists():
             raise SystemExit(f"CONN_SUPABASE_ENV указывает на несуществующий файл {env_path}")
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("POSTGRES_PASSWORD="):
-                password = line.split("=", 1)[1].strip()
+        if not password:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("POSTGRES_PASSWORD="):
+                    password = line.split("=", 1)[1].strip()
     if not password:
         raise SystemExit(
             "нет CONN_DSN: задайте CONN_DSN (postgresql://…) или CONN_SUPABASE_ENV "
             "(файл .env Supabase-стека с POSTGRES_PASSWORD)"
         )
-    # 5433 — Supavisor: он требует арендатора в имени пользователя (`postgres.rtx`),
-    # иначе отвечает «no tenant identifier provided» и это выглядит как падение базы.
-    return f"postgresql://postgres.rtx:{password}@127.0.0.1:5433/postgres"  # secret-scan: ignore — пароль из CONN_DB_PASSWORD, здесь шаблон
+    # Supavisor (порт 5433) требует тенанта в имени пользователя. Имя тенанта —
+    # настройка `CONN_DB_USER` (пример `postgres.tenant`), не часть продукта:
+    # без неё берётся обычный `postgres` и порт 5432.
+    user = os.environ.get("CONN_DB_USER") or "postgres"
+    port = os.environ.get("CONN_DB_PORT") or ("5433" if user != "postgres" else "5432")
+    host = os.environ.get("CONN_DB_HOST") or "127.0.0.1"
+    return f"postgresql://{user}:{password}@{host}:{port}/postgres"  # secret-scan: ignore — пароль из CONN_DB_PASSWORD, здесь шаблон
 
 
 def db():
@@ -328,8 +335,16 @@ def http_check(provider: str, conn: dict, values: dict[str, str]) -> tuple[bool,
 
 
 def port_check(conn: dict, values: dict[str, str]) -> tuple[bool, str, None]:
-    host = values.get("SSH_HOST", "82.40.23.38")
-    port = int(values.get("SSH_PORT", "2222"))
+    """Проверка TCP-порта подключения. Адрес и порт — поля подключения
+    (`SSH_HOST`, `SSH_PORT`), значений по умолчанию нет: сервер у каждого свой."""
+    host = (values.get("SSH_HOST") or "").strip()
+    port_text = (values.get("SSH_PORT") or "22").strip()
+    if not host:
+        return False, "нет SSH_HOST: адрес сервера задаётся в полях подключения", None
+    try:
+        port = int(port_text)
+    except ValueError:
+        return False, f"SSH_PORT не число: {port_text!r}", None
     try:
         with socket.create_connection((host, port), timeout=8):
             return True, f"TCP {host}:{port} открыт", None
@@ -795,7 +810,7 @@ def cmd_transport(cur, args) -> int:
     conn = resolve(cur, args.ref)
     cur.execute("update conn.connections set transport = %s, updated_at = now() where id = %s", (args.kind, conn["id"]))
     audit(cur, "connection.transport", conn["id"], {"transport": args.kind})
-    print(f"транспорт: {args.kind}" + ("  (через config.socks()5 " + config.socks() + ")" if args.kind == "vps" else ""))
+    print(f"транспорт: {args.kind}" + ("  (через SOCKS " + config.socks() + ")" if args.kind == "vps" else ""))
     return 0
 
 
@@ -1242,15 +1257,20 @@ def _maq_multipart(upload_url, path):
         return _as_json(r.read().decode("utf-8", "replace"))
 
 
-VPS_RELAY = {
-    "host": "vpsadmin@82.40.23.38",
-    "port": "2222",
-    "key": os.path.expanduser("~/.ssh/vps_relay"),
-}
+def _upload_via_relay(upload_url, path, kind):
+    """Загрузка файла/видео/звука через релей.
 
-
-def _upload_via_vps(upload_url, path, kind):
-    """Загрузка файла/видео/звука через VPS: MAX не пускает эти загрузки с адреса станции."""
+    MAX отклоняет такие загрузки с адреса сервера, поэтому отправляем их через
+    узел-посредник. Адрес, пользователь и ключ релея — настройка
+    (`CONN_RELAY_HOST`/`CONN_RELAY_USER`/`CONN_RELAY_KEY`), а не часть продукта;
+    без неё — отказ с текстом, а не тихая попытка на чужой адрес.
+    """
+    relay = config.relay()
+    if relay is None:
+        raise SystemExit(
+            "для этой загрузки нужен релей: задайте CONN_RELAY_HOST и CONN_RELAY_USER "
+            "(ключ — CONN_RELAY_KEY, порт — CONN_RELAY_PORT); адреса по умолчанию нет"
+        )
     data = open(path, "rb").read()
     unit = "" if kind == "file" else "bytes "
     head = {
@@ -1264,17 +1284,21 @@ def _upload_via_vps(upload_url, path, kind):
             "Content-Disposition": f"attachment; filename={urllib.parse.quote(os.path.basename(path))}",
         },
     }
-    cmd = ["ssh", "-i", VPS_RELAY["key"], "-p", VPS_RELAY["port"], "-o", "BatchMode=yes",
-           "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=10",
-           VPS_RELAY["host"], "python3 ~/max_upload.py"]
+    target = f"{relay['user']}@{relay['host']}"
+    cmd = ["ssh"]
+    if relay["key"]:
+        cmd += ["-i", str(Path(relay["key"]).expanduser())]
+    cmd += ["-p", relay["port"], "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10",
+            target, f"python3 {relay['script']}"]
     payload = (json.dumps(head) + "\n").encode() + data
     done = subprocess.run(cmd, input=payload, capture_output=True, timeout=330)
     body = done.stdout.decode("utf-8", "replace").strip()
     if done.returncode != 0 or not body:
-        raise SystemExit(f"релей VPS: {done.stderr.decode('utf-8', 'replace')[:160]}")
+        raise SystemExit(f"релей: {done.stderr.decode('utf-8', 'replace')[:160]}")
     answer = _as_json(body)
     if answer.get("error"):
-        raise SystemExit(f"релей VPS: {str(answer['error'])[:160]}")
+        raise SystemExit(f"релей: {str(answer['error'])[:160]}")
     return answer
 
 
@@ -1282,7 +1306,7 @@ def _max_raw(upload_url, path, kind):
     """Файлы, видео и звук MAX принимает сырыми байтами с Content-Range.
 
     Юнит по документации разный: у файла `0-<end>/<size>`, у видео и звука `bytes 0-<end>/<size>`.
-    С адреса станции MAX отвечает 415 на такие загрузки — тогда идём через VPS.
+    С адреса сервера MAX отвечает 415 на такие загрузки — тогда идём через релей.
     """
     data = open(path, "rb").read()
     unit = "" if kind == "file" else "bytes "
@@ -1301,7 +1325,7 @@ def _max_raw(upload_url, path, kind):
             raise
         body = ""
     if not body:
-        return _upload_via_vps(upload_url, path, kind)
+        return _upload_via_relay(upload_url, path, kind)
     return _as_json(body) if body.strip().startswith("{") else {}
 
 
@@ -1311,7 +1335,7 @@ def _max_upload(secrets, kind, paths):
     for path in paths:
         real_kind = media_kind(path, kind)
         if real_kind in ("audio", "video"):
-            real_kind = "file"  # эти загрузки MAX принимает только как файл с адреса станции
+            real_kind = "file"  # эти загрузки MAX принимает только как файл с адреса сервера
         code, data, _, _ = max_call(secrets["BOT_TOKEN"], "POST", "/uploads", {"type": real_kind})
         upload = data.get("url") if isinstance(data, dict) else None
         ok, error = max_ok(code, data)
@@ -1417,6 +1441,156 @@ EXECUTORS = {
 }
 
 
+# Фактический набор параметров исполнителей. Реестр `conn.operations.params`
+# описывает контракт провайдера, но `run_*` принимают больше (например,
+# `attachments` у MAX: `[]` снимает инлайн-клавиатуру). Генератор MCP-схемы
+# обязан включать этот набор, иначе строгая проверка аргументов отрезает
+# легальный вызов. Значения — фрагменты JSON Schema; реестр остаётся базой,
+# фрагмент уточняет/дополняет её.
+_NUMBER_OR_STRING = {"type": ["integer", "string"]}
+EXECUTOR_PARAMS: dict[tuple[str, str], dict] = {
+    ("max-bots", "send_message"): {
+        "chat_id": _NUMBER_OR_STRING,
+        "text": {"type": "string"},
+        "format": {"type": "string"},
+        "reply_to": {"type": "string"},
+        "notify": {"type": "boolean"},
+        "attachments": {"type": ["array", "string"],
+                        "description": "массив вложений MAX или JSON-строка; [] снимает инлайн-клавиатуру"},
+    },
+    ("max-bots", "edit_message"): {
+        "message_id": {"type": "string"},
+        "text": {"type": "string"},
+        "format": {"type": "string"},
+        "attachments": {"type": ["array", "string"],
+                        "description": "массив вложений MAX или JSON-строка; [] снимает инлайн-клавиатуру"},
+    },
+    ("max-bots", "send_media"): {
+        "chat_id": _NUMBER_OR_STRING,
+        "paths": {"type": ["array", "string"],
+                  "description": "пути к файлам: массив или JSON-строка"},
+        "path": {"type": "string"},
+        "type": {"type": "string"},
+        "caption": {"type": "string"},
+    },
+    ("max-bots", "set_commands"): {
+        "commands": {"type": ["array", "string"],
+                     "description": "массив команд [{name, description}] или JSON-строка"},
+    },
+    ("max-bots", "answer_callback"): {
+        "callback_id": {"type": "string"},
+        "message": {"type": ["object", "string"],
+                    "description": "объект NewMessageBody или его JSON-строка"},
+        "notify": {"type": "boolean"},
+        "format": {"type": "string"},
+    },
+    ("max-bots", "get_updates"): {
+        "marker": _NUMBER_OR_STRING,
+        "timeout": _NUMBER_OR_STRING,
+        "limit": _NUMBER_OR_STRING,
+        "types": {"type": "string"},
+    },
+    ("max-bots", "get_messages"): {
+        "chat_id": _NUMBER_OR_STRING,
+        "count": _NUMBER_OR_STRING,
+        "from": _NUMBER_OR_STRING,
+        "to": _NUMBER_OR_STRING,
+    },
+    ("max-bots", "get_chat"): {"chat_id": _NUMBER_OR_STRING},
+    ("max-bots", "get_chat_members"): {
+        "chat_id": _NUMBER_OR_STRING,
+        "count": _NUMBER_OR_STRING,
+    },
+    ("max-bots", "send_action"): {
+        "chat_id": _NUMBER_OR_STRING,
+        "action": {"type": "string"},
+    },
+    ("max-bots", "delete_message"): {"message_id": {"type": "string"}},
+    ("max-bots", "get_me"): {},
+    ("github", "push"): {
+        "dir": {"type": "string", "description": "локальный git-репозиторий"},
+        "branch": {"type": "string"},
+        "repo": {"type": "string"},
+    },
+    ("github", "list_repos"): {"per_page": _NUMBER_OR_STRING},
+    ("github", "create_repo"): {
+        "name": {"type": "string"},
+        "private": {"type": "boolean"},
+        "description": {"type": "string"},
+    },
+    ("github", "create_release"): {
+        "repo": {"type": "string"},
+        "tag": {"type": "string"},
+        "name": {"type": "string"},
+        "body": {"type": "string"},
+    },
+    ("telegram-bots", "send_message"): {
+        "chat_id": {"type": "string"},
+        "text": {"type": "string"},
+        "parse_mode": {"type": "string", "description": "HTML или Markdown"},
+    },
+    ("brevo", "send_email"): {
+        "sender": {"type": "string", "description": "email отправителя; иначе из коннекта"},
+        "to": {"type": "string"},
+        "subject": {"type": "string"},
+        "html": {"type": "string"},
+        "text": {"type": "string"},
+    },
+}
+
+
+def executor_params(provider_code: str, op_id: str) -> dict:
+    """Фрагменты схемы, которые принимает исполнитель сверх реестра."""
+    return {name: dict(spec) for name, spec in (EXECUTOR_PARAMS.get((provider_code, op_id)) or {}).items()}
+
+
+# Где исполнитель принимает один из нескольких параметров, реестр не должен
+# требовать конкретный. Иначе `send_media` с `paths` падает на «missing path», а
+# `send_email` с `text` — на «missing html», хотя исполнитель это принимает.
+EXECUTOR_REQUIRED: dict[tuple[str, str], list[str]] = {
+    ("max-bots", "send_media"): ["chat_id"],          # paths или path
+    ("brevo", "send_email"): ["to", "subject"],       # html или text
+}
+
+
+def executor_required(provider_code: str, op_id: str) -> list[str] | None:
+    value = EXECUTOR_REQUIRED.get((provider_code, op_id))
+    return list(value) if value is not None else None
+
+
+def implemented_operations() -> set[tuple[str, str]]:
+    """Пары `(провайдер, операция)`, для которых есть исполнитель.
+
+    Каталог MCP-инструментов публикует только их: инструмент, который всегда
+    падает с «исполнитель не реализован», хуже отсутствующего.
+    """
+    return set(EXECUTORS)
+
+
+def tool_slug(value: str) -> str:
+    """`op_id` → часть имени инструмента: только `[a-z0-9_]`, без крайних `_`."""
+    text = re.sub(r"[^a-z0-9]+", "_", str(value).lower())
+    return text.strip("_")
+
+
+def provider_prefix(code: str, capabilities: dict | None = None) -> str:
+    """Стабильный префикс провайдера: `capabilities.mcp.prefix`, иначе `code`.
+
+    Алиас — данные, а не отдельная ветка кода: `{"mcp": {"prefix": "max"}}`
+    убирает служебное `bots` из имени, не переименовывая провайдера.
+    """
+    mcp = capabilities.get("mcp") if isinstance(capabilities, dict) else None
+    prefix = mcp.get("prefix") if isinstance(mcp, dict) else None
+    if isinstance(prefix, str) and prefix.strip():
+        return tool_slug(prefix)
+    return tool_slug(code)
+
+
+def tool_name(provider_code: str, op_id: str, capabilities: dict | None = None) -> str:
+    """Сырое имя MCP-инструмента операции: `conn_<provider_prefix>_<op_slug>`."""
+    return f"conn_{provider_prefix(provider_code, capabilities)}_{tool_slug(op_id)}"
+
+
 def limit_of(cur, op: dict) -> tuple[bool, str]:
     """Не исчерпан ли опубликованный лимит сервиса за текущее окно."""
     lim = (op.get("service_limit") or {})
@@ -1447,16 +1621,75 @@ def _prepare(cur, connection: str, op_code: str, params: dict, origin: str) -> t
         raise SystemExit(f"у {conn['provider']} нет операции {op_code} — см. connctl.py ops {conn['provider']}")
     op = dict(zip(("provider_code", "op_id", "title", "side", "params", "service_limit"), row))
     op["connection_id"] = conn["id"]
-    merged = dict(op.get("params") or {})
+    # G3: `params` — это JSON Schema операции, а не значения. Схему в параметры
+    # исполнителя и в снимок согласования подмешивать нельзя: оттуда брался
+    # только `default`, если он объявлен у параметра.
+    schema = op.get("params") or {}
+    merged = {}
+    for key, spec in (schema.get("properties") or {}).items():
+        if isinstance(spec, dict) and "default" in spec:
+            merged[key] = spec["default"]
     for key, value in (params or {}).items():
         merged[key] = value
-    for key, spec in ((op.get("params") or {}).get("properties") or {}).items():
+    for key, spec in (schema.get("properties") or {}).items():
         if isinstance(spec, dict) and spec.get("type") == "integer" and key in merged and isinstance(merged[key], str):
             try:
                 merged[key] = int(merged[key])
             except ValueError:
                 pass
     return conn, op, merged
+
+
+def _approval_invalid(approval: str, reason: str) -> dict:
+    """Отказ гейта согласования: понятная причина, а не «не подтверждено» на всё."""
+    return {"ok": False, "status": "approval_invalid", "error": f"согласование {approval} {reason}"}
+
+
+def _approval_reason(cur, approval: str) -> str:
+    """Почему заявку нельзя исполнить — по строке `conn.approvals`."""
+    cur.execute(
+        "select status, expires_at <= now(), consumed_at is not null "
+        "from conn.approvals where id = %s", (approval,))
+    row = cur.fetchone()
+    if not row:
+        return "не найдено"
+    status, expired, consumed = row
+    if status == "denied":
+        return "не подтверждено (отклонено)"
+    if consumed:
+        return "не подтверждено: уже использовано"
+    if expired or status == "expired":
+        return "не подтверждено: истекло"
+    if status != "approved":
+        return f"не подтверждено (status={status})"
+    return "не подтверждено: выдано для другой операции или параметров"
+
+
+def consume_approval(cur, approval: str | None, conn: dict, op: dict, params: dict) -> dict | None:
+    """Проверить и атомарно израсходовать согласование. `None` — можно исполнять.
+
+    Один `update ... where ... returning` — и проверка, и расход: два параллельных
+    вызова не могут оба увидеть `consumed_at is null`, потому что второй ждёт
+    блокировку строки и после первого уже не проходит условие. Сверяются
+    подключение, провайдер, операция и канонические параметры; `expires_at`
+    проверяется там же, поэтому просроченная заявка не исполняется.
+    """
+    if not approval:
+        return _approval_invalid("—", "не указано")
+    try:
+        uuid.UUID(str(approval))
+    except (ValueError, AttributeError, TypeError):
+        return _approval_invalid(str(approval), "не найдено")
+    payload = json.dumps(params or {}, ensure_ascii=False, sort_keys=True)
+    cur.execute(
+        "update conn.approvals set consumed_at = now() "
+        "where id = %s and status = 'approved' and consumed_at is null "
+        "and expires_at > now() and connection_id = %s and provider_code = %s "
+        "and op_id = %s and params = %s::jsonb returning id",
+        (str(approval), conn["id"], conn["provider"], op["op_id"], payload))
+    if cur.fetchone():
+        return None
+    return _approval_invalid(str(approval), _approval_reason(cur, str(approval)))
 
 
 def _run_op(cur, conn: dict, op: dict, params: dict, origin: str, approval: str | None) -> dict:
@@ -1477,10 +1710,11 @@ def _run_op(cur, conn: dict, op: dict, params: dict, origin: str, approval: str 
                 "confirm": f"connctl.py approve {approval_id}"}
 
     if op["side"] == "irreversible":
-        cur.execute("select status from conn.approvals where id = %s", (approval,))
-        got = cur.fetchone()
-        if not got or got[0] != "approved":
-            return {"ok": False, "error": f"согласование {approval} не подтверждено"}
+        # G2: заявка привязана к подключению/провайдеру/операции/параметрам,
+        # имеет срок и расходуется ровно один раз (атомарно, до исполнителя).
+        refusal = consume_approval(cur, approval, conn, op, params)
+        if refusal:
+            return refusal
 
     fits, note = limit_of(cur, op)
     if not fits:
@@ -1538,7 +1772,14 @@ def invoke_op(cur, connection: str, op_code: str, params: dict, origin: str = "m
     try:
         conn, op, merged = _prepare(cur, connection, op_code, params, origin)
     except SystemExit as exc:
-        return {"ok": False, "error": str(exc)}
+        message = str(exc)
+        if "не найдено" in message:
+            status = "not_found"
+        elif "несколько" in message or "уточните" in message:
+            status = "invalid_params"
+        else:
+            status = "error"
+        return {"ok": False, "status": status, "error": message}
     return _run_op(cur, conn, op, merged, origin, approval)
 
 
@@ -1864,19 +2105,37 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _schema_and_migrations(schema: Path) -> list[Path]:
+    """Схема + идемпотентные миграции для уже существующих БД.
+
+    `server/sql/0xx_*.sql` лежат рядом со `schema/`, применяются по имени и
+    только если каталог существует: путь `CONN_SCHEMA_FILE` в тестах может
+    указывать в одиночный файл, и тогда миграций просто нет.
+    """
+    paths = [schema]
+    migrations = schema.parent.parent / "sql"
+    if migrations.is_dir():
+        paths.extend(sorted(migrations.glob("*.sql")))
+    return paths
+
+
 def cmd_migrate(args) -> int:
-    """Идемпотентно применяет `server/schema/conn.sql`; без файла — отказ, не стек."""
+    """Идемпотентно применяет `server/schema/conn.sql` и `server/sql/*.sql`."""
     schema = config.schema_file()
     if not schema.exists():
         raise SystemExit(
             f"нет схемы {schema}: migrate применяет `server/schema/conn.sql`; "
             "в репозитории этого файла пока нет (шаг C6) — положите его и повторите"
         )
-    try:
-        text = schema.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SystemExit(f"не читается схема {schema}: {exc}")
-    statements = split_sql(text)
+    texts: list[tuple[Path, str]] = []
+    for path in _schema_and_migrations(schema):
+        try:
+            texts.append((path, path.read_text(encoding="utf-8")))
+        except OSError as exc:
+            raise SystemExit(f"не читается схема {path}: {exc}")
+    statements: list[str] = []
+    for _path, text in texts:
+        statements.extend(split_sql(text))
     if not statements:
         raise SystemExit(f"схема {schema} пуста — применять нечего")
 
@@ -1890,12 +2149,13 @@ def cmd_migrate(args) -> int:
             cur.close()
     finally:
         conn.close()
-    print(f"migrate: применено операторов {len(statements)} из {schema}")
+    print(f"migrate: применено операторов {len(statements)} из {schema} и {len(texts) - 1} миграций")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="connctl", description="реестр подключений к внешним сервисам")
+    parser.add_argument("--version", action="version", version=f"dsh-myConnects {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser(

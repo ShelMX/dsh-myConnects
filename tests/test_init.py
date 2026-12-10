@@ -206,6 +206,49 @@ def test_migrate_applies_every_statement_in_order(monkeypatch, tmp_path):
     assert len(executed) == 2, "повторный migrate обязан снова применить те же операторы"
 
 
+def test_migrate_applies_server_sql_migrations_in_order(monkeypatch, tmp_path):
+    """R9T5: `migrate` доносит `server/sql/0xx_*.sql` до уже существующих БД."""
+    executed: list[str] = []
+
+    class FakeCur:
+        def execute(self, sql, params=None):
+            executed.append(sql)
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        autocommit = False
+
+        def cursor(self):
+            return FakeCur()
+
+        def close(self):
+            pass
+
+    fake = types.ModuleType("psycopg2")
+    fake.Error = Exception
+    fake.connect = lambda dsn: FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg2", fake)
+    monkeypatch.setenv("CONN_DSN", "postgresql://user@127.0.0.1:5432/db")
+
+    schema_dir = tmp_path / "server" / "schema"
+    sql_dir = tmp_path / "server" / "sql"
+    schema_dir.mkdir(parents=True)
+    sql_dir.mkdir()
+    (schema_dir / "conn.sql").write_text("create schema if not exists conn;\n", encoding="utf-8")
+    (sql_dir / "012_r9t5.sql").write_text(
+        "alter table conn.approvals add column if not exists consumed_at timestamptz;\n",
+        encoding="utf-8")
+    monkeypatch.setattr(connctl.config, "schema_file", lambda: schema_dir / "conn.sql")
+
+    assert connctl.cmd_migrate(None) == 0
+    assert executed == [
+        "create schema if not exists conn",
+        "alter table conn.approvals add column if not exists consumed_at timestamptz",
+    ]
+
+
 def test_split_sql_keeps_dollar_quotes_comments_and_literals():
     text = """\
 -- комментарий; точка с запятой внутри не режет

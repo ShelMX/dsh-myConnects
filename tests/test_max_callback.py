@@ -205,7 +205,7 @@ def test_get_updates_success_false_is_not_zero_events(max_api):
 
 
 def test_live_reproduction_edit_message_invalid_chat(max_api):
-    """Точный запрос с мака: MAX ответил 200, а в теле success:false."""
+    """Точный запрос с macOS: MAX ответил 200, а в теле success:false."""
     max_api.response = (200, {"success": False, "message": "Invalid chatId: 0",
                               "code": "chat.denied"})
     ok, text = connctl.run_max_edit_message(

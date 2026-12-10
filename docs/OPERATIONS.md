@@ -34,8 +34,32 @@ printf 'header = "x-conn-token: %s"\n' "$(cat ~/.dsh/conn/api-token)" \
 default). Repeating the same decision is idempotent (`ok:false`, `note:"уже
 решено"`); an opposite decision does not overwrite the first one; an expired
 pending approval answers `410` with `status:"expired"`. Deciding does not execute
-the operation — the channel retries `/invoke` with the same `approval`, and only
-`status='approved'` passes.
+the operation — the channel retries `/invoke` (or the MCP tool) with the same
+`approval`.
+
+The gate is not just `status='approved'`. The row is bound to
+`(connection_id, provider_code, op_id, canonical params)`; `params` is the call
+after defaults and integer coercion without the JSON Schema keywords. Execution
+atomically spends the row:
+
+```sql
+update conn.approvals set consumed_at = now()
+ where id = %s and status = 'approved' and consumed_at is null
+   and expires_at > now() and connection_id = %s and provider_code = %s
+   and op_id = %s and params = %s::jsonb
+returning id;
+```
+
+A second parallel call sees `consumed_at` set and is refused; a wrong operation,
+wrong parameters, an expired row, a `denied` row or a reuse all return
+`status:"approval_invalid"` with the reason. The executor runs only after the row
+is spent, so an executor failure still consumes the approval. The default lifetime
+is one hour (`conn.approvals.expires_at`), set by the schema at insert time.
+
+`origin` in `conn.approvals` and `conn.calls` records the channel: `tool` for a
+DSH agent call (`x-conn-origin: tool`), `max` for the bot, `mcp` for any other MCP
+client and `cli`/`chat`/`telegram` for the direct paths. It is audit metadata, not
+authorization, and can be forged by a local client.
 
 ## MAX callback answers
 
